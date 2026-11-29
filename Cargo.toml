@@ -45,7 +45,7 @@ mem_opt = ["dep:libvips"]
 alternative-alloc = ["tikv-jemallocator","tikv-jemalloc-ctl"]
 
 [dev-dependencies]
-zip = "9.0.1"
+zip = "9.9.0"
 serde_json = "1.0"
 http-body-util = "0.1"
 
