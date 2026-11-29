@@ -194,13 +194,16 @@ fn schedule_category_context(conn: &Connection, category_ids: &[i64]) -> Result<
 }
 
 pub async fn cleanup_old_files(db: Arc<Mutex<Connection>>) -> Result<()> {
+    cleanup_old_files_in_dir(db, crate::util::EPUB_OUTPUT_DIR).await
+}
+
+async fn cleanup_old_files_in_dir(db: Arc<Mutex<Connection>>, output_dir: &str) -> Result<()> {
     let cleanup_after_hours = {
         let conn = db.lock().map_err(|_| anyhow::anyhow!("DB lock failed"))?;
         let config = crate::db::get_general_config(&conn)?;
-        config.cleanup_after_hours as u64
+        config.cleanup_after_hours.max(0) as u64
     };
 
-    let output_dir = crate::util::EPUB_OUTPUT_DIR;
     if !Path::new(output_dir).exists() {
         return Ok(());
     }
@@ -224,3 +227,96 @@ pub async fn cleanup_old_files(db: Arc<Mutex<Connection>>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::schema_init;
+    use crate::models::GeneralConfig;
+    use std::time::SystemTime;
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_schedule_category_context() {
+        let conn = schema_init::init_db(":memory:").unwrap();
+        let cat1 = category_db::add_category(&conn, "Tech").unwrap();
+        let cat2 = category_db::add_category(&conn, "Science").unwrap();
+
+        assert_eq!(schedule_category_context(&conn, &[]).unwrap(), "All categories");
+        assert_eq!(
+            schedule_category_context(&conn, &[cat1, cat2]).unwrap(),
+            "Tech, Science"
+        );
+        assert_eq!(
+            schedule_category_context(&conn, &[9999]).unwrap(),
+            "All categories"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_cleanup_old_files_in_dir() {
+        let conn = schema_init::init_db(":memory:").unwrap();
+        db::update_general_config(
+            &conn,
+            &GeneralConfig {
+                cleanup_after_hours: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let db_arc = Arc::new(Mutex::new(conn));
+
+        // Missing directory returns Ok(())
+        assert!(cleanup_old_files_in_dir(db_arc.clone(), "/nonexistent_dir_rpub_test")
+            .await
+            .is_ok());
+
+        let dir = TempDir::new().unwrap();
+        let old_epub = dir.path().join("old.epub");
+        let fresh_epub = dir.path().join("fresh.epub");
+        let old_txt = dir.path().join("notes.txt");
+
+        let old_time = SystemTime::now() - Duration::from_secs(7200);
+        let f_old = std::fs::File::create(&old_epub).unwrap();
+        f_old.set_modified(old_time).unwrap();
+        std::fs::File::create(&fresh_epub).unwrap();
+        let f_txt = std::fs::File::create(&old_txt).unwrap();
+        f_txt.set_modified(old_time).unwrap();
+
+        cleanup_old_files_in_dir(db_arc, dir.path().to_str().unwrap())
+            .await
+            .unwrap();
+
+        assert!(!old_epub.exists(), "Old epub should be deleted");
+        assert!(fresh_epub.exists(), "Fresh epub should be kept");
+        assert!(old_txt.exists(), "Non-epub files should be ignored");
+    }
+
+    #[tokio::test]
+    async fn test_run_scheduled_and_read_it_later_empty_states() {
+        let conn = schema_init::init_db(":memory:").unwrap();
+        let db_arc = Arc::new(Mutex::new(conn));
+
+        assert!(run_scheduled_generation(db_arc.clone(), vec![], None, None)
+            .await
+            .is_ok());
+        assert!(run_read_it_later_generation(db_arc, None).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_init_scheduler_handles_valid_inactive_and_invalid_crons() {
+        let conn = schema_init::init_db(":memory:").unwrap();
+        db::add_schedule(&conn, "0 0 8 * * *", "rss", "UTC", &[], None, None).unwrap();
+        db::add_schedule(&conn, "not a cron", "rss", "UTC", &[], None, None).unwrap();
+        conn.execute(
+            "INSERT INTO schedules (cron_expression, active, schedule_type, timezone, created_at) VALUES ('0 0 9 * * *', 0, 'read_it_later', 'UTC', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        let db_arc = Arc::new(Mutex::new(conn));
+        let mut sched = init_scheduler(db_arc).await.unwrap();
+        sched.shutdown().await.unwrap();
+    }
+}
+

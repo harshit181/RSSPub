@@ -402,4 +402,155 @@ mod tests {
         assert_eq!(fetched_config_2.cleanup_after_hours, 24);
         assert_eq!(fetched_config_2.user_agent, None);
     }
+
+    #[test]
+    fn test_schedules_crud_with_categories_and_overrides() {
+        let conn = schema_init::init_db(":memory:").unwrap();
+        let cat1 = category_db::add_category(&conn, "Tech").unwrap();
+        let cat2 = category_db::add_category(&conn, "News").unwrap();
+
+        add_schedule(
+            &conn,
+            "0 30 8 * * *",
+            "rss",
+            "UTC",
+            &[cat2, cat1],
+            Some("kindle@example.com"),
+            Some(12),
+        )
+        .unwrap();
+
+        let schedules = get_schedules(&conn).unwrap();
+        assert_eq!(schedules.len(), 1);
+        let sched = &schedules[0];
+        let sched_id = sched.id.unwrap();
+        assert_eq!(sched.cron_expression, "0 30 8 * * *");
+        assert!(sched.active);
+        assert_eq!(sched.schedule_type, "rss");
+        assert_eq!(sched.timezone, "UTC");
+        assert_eq!(sched.category_ids, vec![cat1, cat2]);
+        assert_eq!(sched.override_to_email.as_deref(), Some("kindle@example.com"));
+        assert_eq!(sched.fetch_since_hours_override, Some(12));
+
+        update_schedule(
+            &conn,
+            sched_id,
+            "0 0 9 * * *",
+            "read_it_later",
+            "America/New_York",
+            &[cat1],
+            None,
+            None,
+        )
+        .unwrap();
+
+        let updated = get_schedules(&conn).unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].cron_expression, "0 0 9 * * *");
+        assert_eq!(updated[0].schedule_type, "read_it_later");
+        assert_eq!(updated[0].timezone, "America/New_York");
+        assert_eq!(updated[0].category_ids, vec![cat1]);
+        assert_eq!(updated[0].override_to_email, None);
+        assert_eq!(updated[0].fetch_since_hours_override, None);
+
+        delete_schedule(&conn, sched_id).unwrap();
+        assert!(get_schedules(&conn).unwrap().is_empty());
+        let remaining_links: i64 = conn
+            .query_row("SELECT COUNT(*) FROM schedule_category", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining_links, 0);
+    }
+
+    #[test]
+    fn test_email_config_crud() {
+        let conn = schema_init::init_db(":memory:").unwrap();
+        assert!(get_email_config(&conn).unwrap().is_none());
+
+        let cfg = EmailConfig {
+            smtp_host: "smtp.example.com".to_string(),
+            smtp_port: 587,
+            smtp_password: "secret".to_string(),
+            email_address: "from@example.com".to_string(),
+            smtp_username: "smtpuser".to_string(),
+            to_email: "to@example.com".to_string(),
+            enable_auto_send: true,
+        };
+        save_email_config(&conn, &cfg).unwrap();
+
+        let loaded = get_email_config(&conn).unwrap().unwrap();
+        assert_eq!(loaded.smtp_host, "smtp.example.com");
+        assert_eq!(loaded.smtp_port, 587);
+        assert_eq!(loaded.smtp_password, "secret");
+        assert_eq!(loaded.smtp_username, "smtpuser");
+        assert_eq!(loaded.email_address, "from@example.com");
+        assert_eq!(loaded.to_email, "to@example.com");
+        assert!(loaded.enable_auto_send);
+
+        let mut updated = loaded;
+        updated.enable_auto_send = false;
+        updated.smtp_port = 465;
+        save_email_config(&conn, &updated).unwrap();
+
+        let loaded2 = get_email_config(&conn).unwrap().unwrap();
+        assert!(!loaded2.enable_auto_send);
+        assert_eq!(loaded2.smtp_port, 465);
+    }
+
+    #[test]
+    fn test_read_it_later_crud_and_batch_mark_read() {
+        let conn = schema_init::init_db(":memory:").unwrap();
+
+        add_read_it_later_article(&conn, "https://example.com/a").unwrap();
+        // Duplicate URL ignored
+        add_read_it_later_article(&conn, "https://example.com/a").unwrap();
+        add_read_it_later_article(&conn, "https://example.com/b").unwrap();
+        add_read_it_later_article(&conn, "https://example.com/c").unwrap();
+
+        let all = get_read_it_later_articles(&conn, false).unwrap();
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().all(|a| !a.read));
+
+        let id_a = all.iter().find(|a| a.url.ends_with("/a")).unwrap().id.unwrap();
+        let id_b = all.iter().find(|a| a.url.ends_with("/b")).unwrap().id.unwrap();
+        let id_c = all.iter().find(|a| a.url.ends_with("/c")).unwrap().id.unwrap();
+
+        update_read_it_later_status(&conn, id_a, true).unwrap();
+        let unread = get_read_it_later_articles(&conn, true).unwrap();
+        assert_eq!(unread.len(), 2);
+        assert!(unread.iter().all(|a| a.id != Some(id_a)));
+
+        // Empty slice is a no-op
+        mark_articles_as_read(&conn, &[]).unwrap();
+        assert_eq!(get_read_it_later_articles(&conn, true).unwrap().len(), 2);
+
+        mark_articles_as_read(&conn, &[id_b, id_c]).unwrap();
+        assert!(get_read_it_later_articles(&conn, true).unwrap().is_empty());
+
+        delete_read_it_later_article(&conn, id_a).unwrap();
+        assert_eq!(get_read_it_later_articles(&conn, false).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_domain_overrides_crud_and_lowercasing() {
+        let conn = schema_init::init_db(":memory:").unwrap();
+
+        let _id1 = add_domain_override(&conn, "EXAMPLE.COM", ProcessorType::DomSmoothie, None).unwrap();
+        let id2 = add_domain_override(
+            &conn,
+            "Example.com",
+            ProcessorType::Custom,
+            Some("selector:\n  - main"),
+        )
+        .unwrap();
+
+        let overrides = get_domain_overrides(&conn).unwrap();
+        assert_eq!(overrides.len(), 1);
+        assert_eq!(overrides[0].domain, "example.com");
+        assert_eq!(overrides[0].processor, ProcessorType::Custom);
+        assert_eq!(overrides[0].custom_config.as_deref(), Some("selector:\n  - main"));
+
+        delete_domain_override(&conn, id2).unwrap();
+        assert!(get_domain_overrides(&conn).unwrap().is_empty());
+    }
 }
+

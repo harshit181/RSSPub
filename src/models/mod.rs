@@ -406,3 +406,106 @@ pub struct AddDomainOverrideRequest {
     pub processor: ProcessorType,
     pub custom_config: Option<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_general_config_defaults() {
+        let cfg = GeneralConfig::default();
+        assert_eq!(cfg.fetch_since_hours, 24);
+        assert_eq!(cfg.image_timeout_seconds, 45);
+        assert!(!cfg.cover_text_enabled);
+        assert_eq!(cfg.cover_text_color, CoverTextColor::White);
+        assert_eq!(cfg.cover_text_position, CoverTextPosition::BottomRight);
+        assert_eq!(cfg.cover_text_size, CoverTextSize::Small);
+        assert_eq!(cfg.cleanup_after_hours, 48);
+        assert_eq!(cfg.user_agent, None);
+    }
+
+    #[test]
+    fn test_general_config_serde_defaults() {
+        let json = r#"{"fetch_since_hours": 12}"#;
+        let cfg: GeneralConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(cfg.fetch_since_hours, 12);
+        assert_eq!(cfg.image_timeout_seconds, 45);
+        assert!(!cfg.cover_text_enabled);
+        assert_eq!(cfg.cover_text_color, CoverTextColor::White);
+        assert_eq!(cfg.cover_text_position, CoverTextPosition::BottomRight);
+        assert_eq!(cfg.cover_text_size, CoverTextSize::Small);
+        assert_eq!(cfg.cleanup_after_hours, 48);
+        assert_eq!(cfg.user_agent, None);
+    }
+
+    #[test]
+    fn test_cover_text_enums_db_and_serde() {
+        assert_eq!(CoverTextColor::White.as_str(), "white");
+        assert_eq!(CoverTextColor::Black.as_str(), "black");
+        assert_eq!(CoverTextColor::from_db("black"), CoverTextColor::Black);
+        assert_eq!(CoverTextColor::from_db("white"), CoverTextColor::White);
+        assert_eq!(CoverTextColor::from_db("unknown"), CoverTextColor::White);
+
+        assert_eq!(CoverTextPosition::TopLeft.as_str(), "top-left");
+        assert_eq!(CoverTextPosition::TopRight.as_str(), "top-right");
+        assert_eq!(CoverTextPosition::Center.as_str(), "center");
+        assert_eq!(CoverTextPosition::BottomLeft.as_str(), "bottom-left");
+        assert_eq!(CoverTextPosition::BottomRight.as_str(), "bottom-right");
+        assert_eq!(CoverTextPosition::from_db("top-left"), CoverTextPosition::TopLeft);
+        assert_eq!(CoverTextPosition::from_db("top-right"), CoverTextPosition::TopRight);
+        assert_eq!(CoverTextPosition::from_db("center"), CoverTextPosition::Center);
+        assert_eq!(CoverTextPosition::from_db("bottom-left"), CoverTextPosition::BottomLeft);
+        assert_eq!(CoverTextPosition::from_db("unknown"), CoverTextPosition::BottomRight);
+
+        assert_eq!(CoverTextSize::Small.as_str(), "small");
+        assert_eq!(CoverTextSize::Medium.as_str(), "medium");
+        assert_eq!(CoverTextSize::Large.as_str(), "large");
+        assert_eq!(CoverTextSize::from_db("medium"), CoverTextSize::Medium);
+        assert_eq!(CoverTextSize::from_db("large"), CoverTextSize::Large);
+        assert_eq!(CoverTextSize::from_db("other"), CoverTextSize::Small);
+
+        let pos: CoverTextPosition = serde_json::from_str(r#""top-right""#).unwrap();
+        assert_eq!(pos, CoverTextPosition::TopRight);
+        assert_eq!(serde_json::to_string(&CoverTextColor::Black).unwrap(), r#""black""#);
+        assert_eq!(serde_json::to_string(&CoverTextSize::Large).unwrap(), r#""large""#);
+    }
+
+    #[test]
+    fn test_processor_type_conversions_and_serde() {
+        assert_eq!(ProcessorType::default(), ProcessorType::Default);
+        assert_eq!(ProcessorType::from_i32(1), ProcessorType::Default);
+        assert_eq!(ProcessorType::from_i32(2), ProcessorType::DomSmoothie);
+        assert_eq!(ProcessorType::from_i32(3), ProcessorType::Custom);
+        assert_eq!(ProcessorType::from_i32(4), ProcessorType::TextOnly);
+        assert_eq!(ProcessorType::from_i32(999), ProcessorType::Default);
+
+        assert_eq!(ProcessorType::Default.to_i32(), 1);
+        assert_eq!(ProcessorType::DomSmoothie.to_i32(), 2);
+        assert_eq!(ProcessorType::Custom.to_i32(), 3);
+        assert_eq!(ProcessorType::TextOnly.to_i32(), 4);
+
+        let p: ProcessorType = serde_json::from_str(r#""dom_smoothie""#).unwrap();
+        assert_eq!(p, ProcessorType::DomSmoothie);
+        let p2: ProcessorType = serde_json::from_str(r#""text_only""#).unwrap();
+        assert_eq!(p2, ProcessorType::TextOnly);
+    }
+
+    #[test]
+    fn test_custom_extractor_config_and_request_defaults() {
+        let yaml = "selector:\n  - article\n";
+        let custom: CustomExtractorConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(custom.selector, vec!["article"]);
+        assert!(custom.discard.is_empty());
+        assert_eq!(custom.output_mode, OutputMode::Html);
+
+        let sched_req: AddScheduleRequest = serde_json::from_str(r#"{"hour": 8, "minute": 30}"#).unwrap();
+        assert_eq!(sched_req.timezone, "UTC");
+        assert_eq!(sched_req.schedule_type, "rss");
+        assert_eq!(sched_req.frequency, "daily");
+        assert!(sched_req.category_ids.is_empty());
+
+        let gen_req: GenerateRequest = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(gen_req.feeds.is_empty());
+    }
+}
+

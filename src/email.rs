@@ -270,4 +270,63 @@ mod tests {
 
         assert_eq!(normalized, "kindle@example.com, backup@example.com");
     }
+
+    #[test]
+    fn rejects_empty_and_invalid_recipient_lists() {
+        use super::parse_recipient_list;
+
+        let empty_err = parse_recipient_list(" , , ", "to").unwrap_err();
+        assert!(empty_err.to_string().contains("Missing 'to' email"));
+
+        let invalid_err = parse_recipient_list("valid@example.com, not-an-email", "to").unwrap_err();
+        assert!(invalid_err.to_string().contains("Invalid 'to' email"));
+
+        assert!(normalize_recipient_list("", "override").is_err());
+    }
+
+    #[test]
+    fn build_epub_message_rejects_invalid_sender_or_recipient() {
+        let mut bad_from = test_email_config();
+        bad_from.email_address = "invalid-sender".to_string();
+        assert!(build_epub_message(&bad_from, "digest.epub", vec![1, 2, 3]).is_err());
+
+        let mut bad_to = test_email_config();
+        bad_to.to_email = "invalid-recipient".to_string();
+        assert!(build_epub_message(&bad_to, "digest.epub", vec![1, 2, 3]).is_err());
+    }
+
+    #[tokio::test]
+    async fn send_epub_errors_when_file_missing() {
+        use super::send_epub;
+        use std::path::Path;
+
+        let res = send_epub(&test_email_config(), Path::new("/nonexistent/path/digest.epub")).await;
+        assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn check_and_send_email_noops_when_unconfigured_or_disabled() {
+        use super::check_and_send_email;
+        use crate::db;
+        use crate::db::schema_init;
+        use std::sync::{Arc, Mutex};
+
+        let conn = schema_init::init_db(":memory:").unwrap();
+        let db_arc = Arc::new(Mutex::new(conn));
+
+        // No config in DB
+        assert!(check_and_send_email(db_arc.clone(), &"digest.epub".to_string(), None)
+            .await
+            .is_ok());
+
+        // Auto-send disabled
+        {
+            let guard = db_arc.lock().unwrap();
+            db::save_email_config(&guard, &test_email_config()).unwrap();
+        }
+        assert!(check_and_send_email(db_arc, &"digest.epub".to_string(), Some("override@example.com"))
+            .await
+            .is_ok());
+    }
 }
+

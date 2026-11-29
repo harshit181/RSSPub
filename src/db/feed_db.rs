@@ -188,4 +188,55 @@ mod tests {
         assert_eq!(feeds_cat2.len(), 1);
         assert_eq!(feeds_cat2[0].category.as_deref(), Some("2.cat2"));
     }
+
+    #[test]
+    fn test_feed_crud_reorder_duplicate_and_processor() {
+        let conn = schema_init::init_db(":memory:").unwrap();
+
+        let id1 = add_feed(&conn, "https://example.com/1.xml", Some("Feed 1"), 2).unwrap();
+        let id2 = add_feed(&conn, "https://example.com/2.xml", None, 0).unwrap();
+        // Duplicate URL is ignored via INSERT OR IGNORE
+        let _ = add_feed(&conn, "https://example.com/1.xml", Some("Duplicate"), 5).unwrap();
+
+        let feeds = get_feeds(&conn).unwrap();
+        assert_eq!(feeds.len(), 2);
+        assert_eq!(feeds[0].position, 0);
+        assert_eq!(feeds[0].concurrency_limit, 2);
+        assert_eq!(feeds[0].feed_processor.processor, ProcessorType::Default);
+        assert_eq!(feeds[1].name, None);
+        assert_eq!(feeds[1].position, 1);
+
+        update_feed(&conn, id2, "https://example.com/2-updated.xml", Some("Feed 2"), 4).unwrap();
+        save_feed_processor(&conn, id1, ProcessorType::Custom, Some("selector:\n  - article")).unwrap();
+        save_feed_processor(&conn, id2, ProcessorType::TextOnly, None).unwrap();
+
+        reorder_feeds(
+            &conn,
+            &vec![
+                FeedPosition { id: id2, position: 0 },
+                FeedPosition { id: id1, position: 1 },
+            ],
+        )
+        .unwrap();
+
+        let feeds = get_feeds(&conn).unwrap();
+        assert_eq!(feeds[0].id, Some(id2));
+        assert_eq!(feeds[0].url, "https://example.com/2-updated.xml");
+        assert_eq!(feeds[0].name.as_deref(), Some("Feed 2"));
+        assert_eq!(feeds[0].concurrency_limit, 4);
+        assert_eq!(feeds[0].feed_processor.processor, ProcessorType::TextOnly);
+        assert_eq!(feeds[1].id, Some(id1));
+        assert_eq!(feeds[1].feed_processor.processor, ProcessorType::Custom);
+        assert_eq!(feeds[1].feed_processor.custom_config.as_deref(), Some("selector:\n  - article"));
+
+        delete_feed_processor(&conn, id1).unwrap();
+        let feeds = get_feeds(&conn).unwrap();
+        let f1 = feeds.iter().find(|f| f.id == Some(id1)).unwrap();
+        assert_eq!(f1.feed_processor.processor, ProcessorType::Default);
+        assert_eq!(f1.feed_processor.custom_config, None);
+
+        delete_feed(&conn, id2).unwrap();
+        assert_eq!(get_feeds(&conn).unwrap().len(), 1);
+    }
 }
+

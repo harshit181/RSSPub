@@ -75,3 +75,45 @@ pub fn fix_xhtml(html: &str) -> String {
 
     fixed
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_clean_html_preserves_safe_tags_and_strips_dangerous_ones() {
+        let input = r#"<div class="post" id="p1"><h2>Heading</h2><p>Hello <strong>world</strong> and <a href="https://example.com" title="link">link</a></p><img src="https://example.com/a.jpg" alt="pic"><script>alert(1)</script><style>body{}</style><iframe src="https://evil.com"></iframe><a href="javascript:alert(1)" onclick="bad()">click</a></div>"#;
+        let cleaned = clean_html(input);
+
+        assert!(cleaned.contains(r#"<div class="post" id="p1">"#));
+        assert!(cleaned.contains("<h2>Heading</h2>"));
+        assert!(cleaned.contains("<strong>world</strong>"));
+        assert!(cleaned.contains(r#"href="https://example.com""#));
+        assert!(cleaned.contains(r#"src="https://example.com/a.jpg""#));
+        assert!(!cleaned.contains("<script"));
+        assert!(!cleaned.contains("alert(1)"));
+        assert!(!cleaned.contains("<style"));
+        assert!(!cleaned.contains("<iframe"));
+        assert!(!cleaned.contains("onclick"));
+        assert!(!cleaned.contains("javascript:"));
+    }
+
+    #[test]
+    fn test_fix_xhtml_escapes_entities_attributes_and_self_closes_void_tags() {
+        let input = r#"<p>A & B &amp; &lt;tag&gt; &#169; &#x1F600; space&nbsp;here</p><img src="a.jpg" alt="1 < 2" title='x < y'><br><br   ><hr><hr  ><img src="b.jpg" />"#;
+        let fixed = fix_xhtml(input);
+
+        assert!(fixed.contains("A &amp; B &amp; &lt;tag&gt; &#169; &#x1F600; space&#160;here"));
+        assert!(fixed.contains(r#"alt="1 &lt; 2""#));
+        assert!(fixed.contains("title='x &lt; y'"));
+        assert!(fixed.contains(r#"<img src="a.jpg" alt="1 &lt; 2" title='x &lt; y' />"#));
+        assert!(fixed.contains("<br />"));
+        assert!(!fixed.contains("<br>"));
+        assert!(!fixed.contains("<br   >"));
+        assert!(fixed.contains("<hr />"));
+        assert!(!fixed.contains("<hr>"));
+        assert!(!fixed.contains("<hr  >"));
+        assert!(fixed.contains(r#"<img src="b.jpg" />"#));
+    }
+}
+

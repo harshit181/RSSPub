@@ -813,3 +813,235 @@ async fn test_non_ascii_feed_names_generate_ascii_epub_paths_and_ids() {
     assert!(!content_opf.contains("weszło"));
     assert!(!content_opf.contains("koszykówka"));
 }
+
+// ============================================================================
+// Navigation, Cover Text, Sanitization, and Image Embedding Tests
+// ============================================================================
+
+#[tokio::test]
+async fn test_prev_next_chapter_and_source_toc_navigation_links() {
+    let articles = vec![
+        create_simple_article("Alpha 1", "Feed Alpha", 0),
+        create_simple_article("Alpha 2", "Feed Alpha", 0),
+        create_simple_article("Beta 1", "Feed Beta", 1),
+    ];
+
+    let epub_data = generate_epub_to_vec(&articles).await;
+    let mut archive = extract_epub(epub_data);
+
+    let ch0 = read_epub_file(&mut archive, "chapter_0.xhtml").unwrap();
+    assert!(!ch0.contains("&lt; Prev"), "First chapter in source should not have Prev link");
+    assert!(ch0.contains("href=\"chapter_1.xhtml\""), "First chapter should link Next to chapter_1");
+
+    let ch1 = read_epub_file(&mut archive, "chapter_1.xhtml").unwrap();
+    assert!(ch1.contains("href=\"chapter_0.xhtml\""), "Second chapter should link Prev to chapter_0");
+    assert!(!ch1.contains("Next &gt;"), "Last chapter in source should not cross-link to next source");
+
+    let ch2 = read_epub_file(&mut archive, "chapter_2.xhtml").unwrap();
+    assert!(!ch2.contains("&lt; Prev"), "Single article in second source should not have Prev link");
+    assert!(!ch2.contains("Next &gt;"), "Single article in second source should not have Next link");
+
+    let alpha_toc = read_epub_file(&mut archive, "toc_feed_alpha.xhtml").unwrap();
+    assert!(alpha_toc.contains("href=\"toc_feed_beta.xhtml\""), "First source TOC should link to next source TOC");
+    assert!(alpha_toc.contains("Next: Feed Beta"));
+
+    let beta_toc = read_epub_file(&mut archive, "toc_feed_beta.xhtml").unwrap();
+    assert!(!beta_toc.contains("Next:"), "Last source TOC should not have Next link");
+}
+
+#[tokio::test]
+async fn test_master_toc_non_numeric_and_shared_categories() {
+    let articles = vec![
+        Article {
+            title: "U1".to_string(),
+            link: "https://example.com/u1".to_string(),
+            content: "<p>u1</p>".to_string(),
+            pub_date: Utc::now(),
+            article_source: ArticleSource {
+                source: "Uncat Feed".to_string(),
+                position: 0,
+                category: None,
+            },
+        },
+        Article {
+            title: "N1".to_string(),
+            link: "https://example.com/n1".to_string(),
+            content: "<p>n1</p>".to_string(),
+            pub_date: Utc::now(),
+            article_source: ArticleSource {
+                source: "Plain Cat Feed".to_string(),
+                position: 1,
+                category: Some("General".to_string()),
+            },
+        },
+        Article {
+            title: "C1".to_string(),
+            link: "https://example.com/c1".to_string(),
+            content: "<p>c1</p>".to_string(),
+            pub_date: Utc::now(),
+            article_source: ArticleSource {
+                source: "Tech One".to_string(),
+                position: 2,
+                category: Some("1.Tech".to_string()),
+            },
+        },
+        Article {
+            title: "C2".to_string(),
+            link: "https://example.com/c2".to_string(),
+            content: "<p>c2</p>".to_string(),
+            pub_date: Utc::now(),
+            article_source: ArticleSource {
+                source: "Tech Two".to_string(),
+                position: 3,
+                category: Some("1.Tech".to_string()),
+            },
+        },
+    ];
+
+    let epub_data = generate_epub_to_vec(&articles).await;
+    let mut archive = extract_epub(epub_data);
+    let master_toc = read_epub_file(&mut archive, "toc.xhtml").unwrap();
+
+    let pos_num = master_toc.find("1.Tech").unwrap();
+    let pos_plain = master_toc.find("General").unwrap();
+    let pos_uncat = master_toc.find("Uncategorized").unwrap();
+
+    assert!(pos_num < pos_plain, "Numbered category should appear before non-numbered category");
+    assert!(pos_plain < pos_uncat, "Non-numbered category should appear before Uncategorized");
+    assert_eq!(master_toc.matches("1.Tech").count(), 1, "Shared category heading should appear once");
+    assert!(master_toc.contains("Tech One"));
+    assert!(master_toc.contains("Tech Two"));
+}
+
+#[tokio::test]
+async fn test_xhtml_sanitization_entities_attributes_and_void_tags() {
+    let tricky_html = concat!(
+        r#"<p>Rock & Roll &amp; space&nbsp;bar</p>"#,
+        r#"<p title="a < b">Quoted <span id="s1">text</span></p>"#,
+        r#"<br><hr>"#,
+        r#"<style>.hidden{display:none}</style>"#,
+        r#"<iframe src="https://evil.example"></iframe>"#,
+        r#"<a href="javascript:alert(1)" onclick="steal()">Bad Link</a>"#,
+    );
+
+    let articles = vec![create_article(
+        "Sanitization & Escaping <Test>",
+        "https://example.com/sanitize?a=1&b=2",
+        tricky_html,
+        Utc::now(),
+        "Sanitize Source",
+        0,
+    )];
+
+    let epub_data = generate_epub_to_vec(&articles).await;
+    let mut archive = extract_epub(epub_data);
+    let chapter = read_epub_file(&mut archive, "chapter_0.xhtml").unwrap();
+
+    assert!(chapter.contains("Rock &amp; Roll &amp; space&#160;bar"));
+    assert!(chapter.contains("<br />"));
+    assert!(chapter.contains("<hr />"));
+    assert!(!chapter.contains("<style"));
+    assert!(!chapter.contains("<iframe"));
+    assert!(!chapter.contains("onclick"));
+    assert!(!chapter.contains("javascript:"));
+    assert!(chapter.contains(r#"title="a &lt; b""#));
+}
+
+#[tokio::test]
+async fn test_epub_generation_with_embedded_and_failing_images() {
+    use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(80, 60, Rgb([10, 120, 200]));
+    let mut png_bytes = Vec::new();
+    DynamicImage::ImageRgb8(img)
+        .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+        .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else { break };
+            let png = png_bytes.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.lines().next().unwrap_or("").contains("/pic.png") {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        png.len()
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(&png).await;
+                } else {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let html = format!(
+        r#"<p>Look at this image:</p><img src="http://{addr}/pic.png" alt="Valid"><img src="http://{addr}/broken.png" alt="Broken">"#
+    );
+
+    let articles = vec![create_article(
+        "Image Article",
+        "https://example.com/img-article",
+        &html,
+        Utc::now(),
+        "Image Source",
+        0,
+    )];
+
+    let epub_data = generate_epub_to_vec(&articles).await;
+    server_handle.abort();
+
+    let mut archive = extract_epub(epub_data);
+    let filenames: Vec<String> = (0..archive.len())
+        .filter_map(|i| archive.by_index_raw(i).ok()?.name().ok().map(|n| n.into_owned()))
+        .collect();
+
+    let embedded_images: Vec<&String> = filenames
+        .iter()
+        .filter(|name| name.contains("image_") && name.ends_with(".jpg"))
+        .collect();
+    assert_eq!(embedded_images.len(), 1, "Only the valid downloaded image should be embedded");
+
+    let chapter = read_epub_file(&mut archive, "chapter_0.xhtml").unwrap();
+    assert!(!chapter.contains("/pic.png"), "Original image URL should be rewritten");
+    assert!(chapter.contains(".jpg"), "Chapter should reference embedded .jpg filename");
+}
+
+#[tokio::test]
+async fn test_epub_with_cover_text_enabled() {
+    use rsspub::models::{CoverTextColor, CoverTextPosition, CoverTextSize};
+
+    let articles = vec![create_simple_article("Cover Test", "Cover Source", 0)];
+    let temp_file = NamedTempFile::new().expect("Failed to create temp file");
+    let file = File::create(temp_file.path()).expect("Failed to create file");
+
+    let cover_cfg = CoverTextConfig {
+        enabled: true,
+        color: CoverTextColor::White,
+        position: CoverTextPosition::BottomRight,
+        size: CoverTextSize::Medium,
+        context: Some("Daily Digest".to_string()),
+    };
+
+    generate_epub_data(&articles, file, 10, cover_cfg)
+        .await
+        .expect("EPUB generation with cover text should succeed");
+
+    let epub_data = std::fs::read(temp_file.path()).unwrap();
+    let mut archive = extract_epub(epub_data);
+    if std::path::Path::new("static/cover.jpg").exists() {
+        let cover_xhtml = read_epub_file(&mut archive, "cover.xhtml");
+        assert!(cover_xhtml.is_some(), "cover.xhtml should exist when static/cover.jpg exists");
+    }
+}
+

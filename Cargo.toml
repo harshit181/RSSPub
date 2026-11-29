@@ -46,6 +46,8 @@ alternative-alloc = ["tikv-jemallocator","tikv-jemalloc-ctl"]
 
 [dev-dependencies]
 zip = "9.0.1"
+serde_json = "1.0"
+http-body-util = "0.1"
 
 [profile.release]
 opt-level = 3          # Maximum CPU optimization, loop unrolling, and autovectorization

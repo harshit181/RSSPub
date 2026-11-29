@@ -485,6 +485,119 @@ mod tests {
             assert!(filename.is_ascii(), "Filename must be ASCII: {}", filename);
         }
     }
+
+    #[test]
+    fn generates_prev_next_links_per_source_only() {
+        use super::{generate_prev_next_links, Article, ArticleSource};
+        use chrono::Utc;
+        use std::collections::HashMap;
+
+        let make_art = |title: &str, source: &str, pos: i64| Article {
+            title: title.to_string(),
+            link: "https://example.com".to_string(),
+            content: "<p>body</p>".to_string(),
+            pub_date: Utc::now(),
+            article_source: ArticleSource {
+                position: pos,
+                source: source.to_string(),
+                category: None,
+            },
+        };
+
+        let articles = vec![
+            make_art("A1", "Source A", 0),
+            make_art("B1", "Source B", 1),
+            make_art("A2", "Source A", 0),
+            make_art("A3", "Source A", 0),
+        ];
+
+        let mut articles_by_source: HashMap<String, Vec<&Article>> = HashMap::new();
+        for a in &articles {
+            articles_by_source
+                .entry(a.article_source.source.clone())
+                .or_default()
+                .push(a);
+        }
+        let sources = vec!["Source A".to_string(), "Source B".to_string()];
+        let filenames: HashMap<usize, String> = (0..articles.len())
+            .map(|i| (i, format!("chapter_{}.xhtml", i)))
+            .collect();
+
+        let (prev, next) =
+            generate_prev_next_links(&articles, &mut articles_by_source, &sources, &filenames);
+
+        assert_eq!(prev.get(&0), None);
+        assert_eq!(next.get(&0).map(String::as_str), Some("chapter_2.xhtml"));
+
+        assert_eq!(prev.get(&2).map(String::as_str), Some("chapter_0.xhtml"));
+        assert_eq!(next.get(&2).map(String::as_str), Some("chapter_3.xhtml"));
+
+        assert_eq!(prev.get(&3).map(String::as_str), Some("chapter_2.xhtml"));
+        assert_eq!(next.get(&3), None);
+
+        // Single-article Source B has neither prev nor next
+        assert_eq!(prev.get(&1), None);
+        assert_eq!(next.get(&1), None);
+    }
+
+    #[test]
+    fn generates_cover_image_across_configs_and_handles_invalid_bytes() {
+        use super::{generate_cover_image, CoverTextConfig};
+        use crate::models::{CoverTextColor, CoverTextPosition, CoverTextSize};
+        use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
+        use std::io::Cursor;
+
+        let img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(400, 600, Rgb([20, 40, 80]));
+        let mut original_bytes = Vec::new();
+        DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut original_bytes), ImageFormat::Jpeg)
+            .unwrap();
+
+        // Disabled returns exact input bytes
+        let disabled_out = generate_cover_image(&original_bytes, &CoverTextConfig::default());
+        assert_eq!(disabled_out, original_bytes);
+
+        // Invalid cover bytes when enabled should gracefully fall back to input
+        let invalid = b"not an image".to_vec();
+        let enabled_cfg = CoverTextConfig {
+            enabled: true,
+            color: CoverTextColor::White,
+            position: CoverTextPosition::Center,
+            size: CoverTextSize::Large,
+            context: Some("Tech".to_string()),
+        };
+        assert_eq!(generate_cover_image(&invalid, &enabled_cfg), invalid);
+
+        // All positions, sizes, colors, and context variants produce valid JPEG bytes
+        let positions = [
+            CoverTextPosition::TopLeft,
+            CoverTextPosition::TopRight,
+            CoverTextPosition::Center,
+            CoverTextPosition::BottomLeft,
+            CoverTextPosition::BottomRight,
+        ];
+        let sizes = [CoverTextSize::Small, CoverTextSize::Medium, CoverTextSize::Large];
+        let colors = [CoverTextColor::White, CoverTextColor::Black];
+
+        for (idx, pos) in positions.iter().enumerate() {
+            let cfg = CoverTextConfig {
+                enabled: true,
+                color: colors[idx % colors.len()],
+                position: *pos,
+                size: sizes[idx % sizes.len()],
+                context: match idx {
+                    0 => Some("News & Tech".to_string()),
+                    1 => Some("   ".to_string()),
+                    _ => None,
+                },
+            };
+            let rendered = generate_cover_image(&original_bytes, &cfg);
+            assert_ne!(rendered, original_bytes);
+            let decoded = image::load_from_memory(&rendered).expect("rendered cover should be valid JPEG");
+            assert_eq!(decoded.width(), 400);
+            assert_eq!(decoded.height(), 600);
+        }
+    }
 }
 
 fn generate_cover_image(cover_data: &Vec<u8>, cover_text: &CoverTextConfig) -> Vec<u8> {

@@ -289,3 +289,96 @@ async fn restart_schedule(
     };
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_req() -> AddScheduleRequest {
+        AddScheduleRequest {
+            hour: 9,
+            minute: 30,
+            timezone: "UTC".to_string(),
+            schedule_type: "rss".to_string(),
+            frequency: "daily".to_string(),
+            day_of_week: None,
+            day_of_month: None,
+            category_ids: vec![],
+            override_to_email: None,
+            fetch_since_hours_override: None,
+        }
+    }
+
+    #[test]
+    fn test_build_cron_expression_daily_weekly_monthly_and_errors() {
+        let daily = base_req();
+        let daily_cron = build_cron_expression(&daily).unwrap();
+        assert_eq!(daily_cron.split_whitespace().count(), 6);
+        assert!(daily_cron.ends_with("* * *"));
+
+        let mut weekly = base_req();
+        weekly.frequency = "weekly".to_string();
+        assert!(build_cron_expression(&weekly).is_err());
+
+        weekly.day_of_week = Some(99);
+        assert!(build_cron_expression(&weekly).is_err());
+
+        weekly.day_of_week = Some(2);
+        let weekly_cron = build_cron_expression(&weekly).unwrap();
+        assert_eq!(weekly_cron.split_whitespace().count(), 6);
+
+        let mut monthly = base_req();
+        monthly.frequency = "monthly".to_string();
+        assert!(build_cron_expression(&monthly).is_err());
+
+        monthly.day_of_month = Some(32);
+        assert!(build_cron_expression(&monthly).is_err());
+
+        monthly.day_of_month = Some(15);
+        let monthly_cron = build_cron_expression(&monthly).unwrap();
+        assert_eq!(monthly_cron.split_whitespace().count(), 6);
+
+        let mut bad_tz = base_req();
+        bad_tz.timezone = "Not/ATimezone".to_string();
+        assert_eq!(build_cron_expression(&bad_tz).unwrap_err().0, StatusCode::BAD_REQUEST);
+
+        let mut bad_hour = base_req();
+        bad_hour.hour = 25;
+        assert_eq!(build_cron_expression(&bad_hour).unwrap_err().0, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn test_validate_fetch_since_hours_override() {
+        assert_eq!(validate_fetch_since_hours_override("rss", None).unwrap(), None);
+        assert_eq!(validate_fetch_since_hours_override("rss", Some(12)).unwrap(), Some(12));
+        assert_eq!(validate_fetch_since_hours_override("read_it_later", None).unwrap(), None);
+
+        assert_eq!(
+            validate_fetch_since_hours_override("rss", Some(0)).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_fetch_since_hours_override("rss", Some(-3)).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_fetch_since_hours_override("read_it_later", Some(6)).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn test_validate_override_email() {
+        assert_eq!(validate_override_email(None).unwrap(), None);
+        assert_eq!(validate_override_email(Some("   ".to_string())).unwrap(), None);
+        assert_eq!(
+            validate_override_email(Some(" a@example.com , b@example.com ".to_string())).unwrap(),
+            Some("a@example.com, b@example.com".to_string())
+        );
+        assert_eq!(
+            validate_override_email(Some("not-an-email".to_string())).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+}
+

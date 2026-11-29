@@ -160,3 +160,19 @@ pub async fn deliver_read_it_later(
 
     Ok(StatusCode::ACCEPTED)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_web_url;
+
+    #[test]
+    fn test_is_valid_web_url() {
+        assert!(is_valid_web_url("https://example.com/article?id=1"));
+        assert!(is_valid_web_url("http://localhost:3000/post"));
+        assert!(!is_valid_web_url("ftp://example.com/file"));
+        assert!(!is_valid_web_url("javascript:alert(1)"));
+        assert!(!is_valid_web_url("not a url"));
+        assert!(!is_valid_web_url(""));
+    }
+}
+

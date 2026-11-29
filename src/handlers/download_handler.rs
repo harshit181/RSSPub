@@ -13,8 +13,12 @@ const RSS_DIGEST: &'static str = "rss_digest_";
 const READ_IT_LATER: &'static str = "read_it_later_";
 
 pub async fn list_downloads() -> Result<Json<Vec<String>>, (StatusCode, String)> {
+    list_downloads_in_dir(util::EPUB_OUTPUT_DIR).await
+}
+
+async fn list_downloads_in_dir(dir_path: &str) -> Result<Json<Vec<String>>, (StatusCode, String)> {
     let mut files = Vec::new();
-    let mut entries = tokio::fs::read_dir(util::EPUB_OUTPUT_DIR)
+    let mut entries = tokio::fs::read_dir(dir_path)
         .await
         .map_err(|e| {
             (
@@ -100,8 +104,15 @@ pub async fn download_latest_readlater() -> Result<Response, (StatusCode, String
 }
 
 async fn download_latest_by_prefix(prefix: &str) -> Result<Response, (StatusCode, String)> {
+    download_latest_by_prefix_in_dir(util::EPUB_OUTPUT_DIR, prefix).await
+}
+
+async fn download_latest_by_prefix_in_dir(
+    dir_path: &str,
+    prefix: &str,
+) -> Result<Response, (StatusCode, String)> {
     let mut matching_files = Vec::new();
-    let mut entries = tokio::fs::read_dir(util::EPUB_OUTPUT_DIR)
+    let mut entries = tokio::fs::read_dir(dir_path)
         .await
         .map_err(|e| {
             (
@@ -139,3 +150,72 @@ async fn download_latest_by_prefix(prefix: &str) -> Result<Response, (StatusCode
         .unwrap()
         .into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn test_list_downloads_in_dir_sorts_and_filters() {
+        let dir = TempDir::new().unwrap();
+        std::fs::File::create(dir.path().join("rss_digest_20260101_080000.epub")).unwrap();
+        std::fs::File::create(dir.path().join("rss_digest_20260102_080000.epub")).unwrap();
+        std::fs::File::create(dir.path().join("read_it_later_20260103_080000.epub")).unwrap();
+        std::fs::File::create(dir.path().join("ignore.txt")).unwrap();
+        std::fs::File::create(dir.path().join("temp.epub.part")).unwrap();
+
+        let Json(files) = list_downloads_in_dir(dir.path().to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            files,
+            vec![
+                "rss_digest_20260102_080000.epub",
+                "rss_digest_20260101_080000.epub",
+                "read_it_later_20260103_080000.epub",
+            ]
+        );
+
+        let err = list_downloads_in_dir("/nonexistent_rpub_downloads_dir")
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn test_download_latest_by_prefix_in_dir() {
+        let dir = TempDir::new().unwrap();
+        let dir_str = dir.path().to_str().unwrap();
+
+        // 404 when no matching file
+        let err = download_latest_by_prefix_in_dir(dir_str, RSS_DIGEST)
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::NOT_FOUND);
+
+        std::fs::File::create(dir.path().join("rss_digest_20260101_080000.epub")).unwrap();
+        std::fs::File::create(dir.path().join("rss_digest_20260105_090000.epub")).unwrap();
+        std::fs::File::create(dir.path().join("read_it_later_20260104_100000.epub")).unwrap();
+        std::fs::File::create(dir.path().join("rss_digest_99999999.epub.part")).unwrap();
+
+        let rss_resp = download_latest_by_prefix_in_dir(dir_str, RSS_DIGEST)
+            .await
+            .unwrap();
+        assert_eq!(rss_resp.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            rss_resp.headers().get(header::LOCATION).unwrap(),
+            "/epubs/rss_digest_20260105_090000.epub"
+        );
+
+        let ril_resp = download_latest_by_prefix_in_dir(dir_str, READ_IT_LATER)
+            .await
+            .unwrap();
+        assert_eq!(ril_resp.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            ril_resp.headers().get(header::LOCATION).unwrap(),
+            "/epubs/read_it_later_20260104_100000.epub"
+        );
+    }
+}
+
