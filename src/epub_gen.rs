@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::models::epub_message::EpubPart;
 use crate::models::{CoverTextColor, CoverTextPosition, CoverTextSize};
 use crate::feed::{Article, ArticleSource};
@@ -76,6 +76,8 @@ pub async fn generate_epub_data<W: Write + Seek + Send + 'static>(
         let mut seen = std::collections::HashSet::new();
         articles_sorted.iter().map(|x| x.source.clone()).filter(|s| seen.insert(s.clone())).collect()
     };
+
+    let source_toc_filenames = build_source_toc_filenames(&sources);
 
     let mut article_filenames = HashMap::new();
     for (i, _article) in articles.iter().enumerate() {
@@ -210,10 +212,6 @@ pub async fn generate_epub_data<W: Write + Seek + Send + 'static>(
     let mut category_map:BTreeMap<String, Vec<TocEntry>> =BTreeMap::new();
     
     for source in sources.iter() {
-        let source_slug = source
-            .replace(|c: char| !c.is_alphanumeric(), "_")
-            .to_lowercase();
-        
         let mut category = "Uncategorized".to_string();
         if let Some(article) = articles_by_source[source].first() {
             if let Some(cat) = &article.article_source.category {
@@ -222,7 +220,7 @@ pub async fn generate_epub_data<W: Write + Seek + Send + 'static>(
         }
         
         let entry = TocEntry {
-            toc_filename: format!("toc_{}.xhtml", source_slug),
+            toc_filename: source_toc_filenames[source].clone(),
             name: source.clone(),
         };
         
@@ -266,10 +264,7 @@ pub async fn generate_epub_data<W: Write + Seek + Send + 'static>(
     .map_err(|_| anyhow::anyhow!("Failed to send Master TOC"))?;
 
     for (idx, source) in sources.iter().enumerate() {
-        let source_slug = source
-            .replace(|c: char| !c.is_alphanumeric(), "_")
-            .to_lowercase();
-        let source_toc_filename = format!("toc_{}.xhtml", source_slug);
+        let source_toc_filename = source_toc_filenames[source].clone();
         let source_articles = &articles_by_source[source];
 
         let article_entries: Vec<ArticleEntry> = source_articles.iter().map(|article| {
@@ -285,10 +280,7 @@ pub async fn generate_epub_data<W: Write + Seek + Send + 'static>(
 
         let next_toc_link = if idx + 1 < sources.len() {
             let next_source = &sources[idx + 1];
-            let next_slug = next_source
-                .replace(|c: char| !c.is_alphanumeric(), "_")
-                .to_lowercase();
-            Some((format!("toc_{}.xhtml", next_slug), next_source.clone()))
+            Some((source_toc_filenames[next_source].clone(), next_source.clone()))
         } else {
             None
         };
@@ -326,11 +318,7 @@ pub async fn generate_epub_data<W: Write + Seek + Send + 'static>(
         let seq_id = article_seq_ids[&i];
         let tx = tx.clone();
 
-        let source_slug = article
-            .article_source.source
-            .replace(|c: char| !c.is_alphanumeric(), "_")
-            .to_lowercase();
-        let back_link = format!("toc_{}.xhtml", source_slug);
+        let back_link = source_toc_filenames[&article.article_source.source].clone();
         let prev_link = prev_links.get(&i).cloned();
         let next_link = next_links.get(&i).cloned();
         let tx_m = tx_m.clone();
@@ -413,9 +401,38 @@ fn generate_prev_next_links(articles: &[Article], articles_by_source: &mut HashM
     (prev_links, next_links)
 }
 
+fn sanitize_source_slug(source: &str) -> String {
+    let slug = source
+        .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+        .to_ascii_lowercase();
+    if slug.trim_matches('_').is_empty() {
+        "source".to_string()
+    } else {
+        slug
+    }
+}
+
+fn build_source_toc_filenames(sources: &[String]) -> HashMap<String, String> {
+    let mut used = HashSet::with_capacity(sources.len());
+    let mut filenames = HashMap::with_capacity(sources.len());
+
+    for source in sources {
+        let slug = sanitize_source_slug(source);
+        let mut candidate = format!("toc_{slug}.xhtml");
+        let mut suffix = 2usize;
+        while !used.insert(candidate.clone()) {
+            candidate = format!("toc_{slug}_{suffix}.xhtml");
+            suffix += 1;
+        }
+        filenames.insert(source.clone(), candidate);
+    }
+
+    filenames
+}
+
 #[cfg(test)]
 mod tests {
-    use super::resolve_epub_language;
+    use super::{build_source_toc_filenames, resolve_epub_language, sanitize_source_slug};
 
     #[test]
     fn uses_default_epub_language_when_env_missing() {
@@ -430,6 +447,43 @@ mod tests {
     #[test]
     fn ignores_empty_configured_epub_language() {
         assert_eq!(resolve_epub_language(Some("   ".to_string())), "en");
+    }
+
+    #[test]
+    fn sanitizes_non_ascii_source_names_to_ascii_slugs() {
+        assert_eq!(sanitize_source_slug("Weszło"), "wesz_o");
+        assert_eq!(
+            sanitize_source_slug("SportoweFakty – Koszykówka"),
+            "sportowefakty___koszyk_wka"
+        );
+        assert_eq!(sanitize_source_slug("日本語"), "source");
+        assert_eq!(sanitize_source_slug(""), "source");
+    }
+
+    #[test]
+    fn deduplicates_colliding_sanitized_source_toc_filenames() {
+        let sources = vec![
+            "Weszło".to_string(),
+            "Wesz_o".to_string(),
+            "日本語".to_string(),
+            "中文".to_string(),
+            "Feed A".to_string(),
+            "Feed A_2".to_string(),
+            "Feed:A".to_string(),
+        ];
+
+        let map = build_source_toc_filenames(&sources);
+        assert_eq!(map["Weszło"], "toc_wesz_o.xhtml");
+        assert_eq!(map["Wesz_o"], "toc_wesz_o_2.xhtml");
+        assert_eq!(map["日本語"], "toc_source.xhtml");
+        assert_eq!(map["中文"], "toc_source_2.xhtml");
+        assert_eq!(map["Feed A"], "toc_feed_a.xhtml");
+        assert_eq!(map["Feed A_2"], "toc_feed_a_2.xhtml");
+        assert_eq!(map["Feed:A"], "toc_feed_a_3.xhtml");
+
+        for filename in map.values() {
+            assert!(filename.is_ascii(), "Filename must be ASCII: {}", filename);
+        }
     }
 }
 

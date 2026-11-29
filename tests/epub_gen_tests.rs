@@ -764,3 +764,52 @@ async fn test_article_back_links() {
     assert!(chapter.contains("toc_my_feed.xhtml"), 
             "Article should have back link to source TOC");
 }
+
+#[tokio::test]
+async fn test_non_ascii_feed_names_generate_ascii_epub_paths_and_ids() {
+    let expected = [
+        ("Weszło", "toc_wesz_o.xhtml"),
+        ("SportoweFakty – Koszykówka", "toc_sportowefakty___koszyk_wka.xhtml"),
+        ("日本語", "toc_source.xhtml"),
+        ("中文", "toc_source_2.xhtml"),
+    ];
+    let articles: Vec<_> = expected
+        .iter()
+        .enumerate()
+        .map(|(i, (source, _))| create_simple_article(&format!("Article {i}"), source, i as i64))
+        .collect();
+
+    let epub_data = generate_epub_to_vec(&articles).await;
+    let mut archive = extract_epub(epub_data);
+
+    let filenames: Vec<String> = (0..archive.len())
+        .filter_map(|i| archive.by_index_raw(i).ok()?.name().ok().map(|n| n.into_owned()))
+        .collect();
+    assert!(filenames.iter().all(|name| name.is_ascii()));
+
+    let master_toc = read_epub_file(&mut archive, "toc.xhtml").unwrap();
+    let content_opf = read_epub_file(&mut archive, "content.opf").unwrap();
+    let nav_xhtml = read_epub_file(&mut archive, "nav.xhtml").unwrap();
+    let toc_ncx = read_epub_file(&mut archive, "toc.ncx").unwrap();
+
+    for (i, (source, toc_file)) in expected.iter().enumerate() {
+        assert!(filenames.iter().any(|n| n == &format!("OEBPS/{toc_file}")));
+        assert!(master_toc.contains(&format!("href=\"{toc_file}\"")));
+        assert!(master_toc.contains(source));
+        assert!(content_opf.contains(&format!("id=\"id_{toc_file}\"")));
+        assert!(content_opf.contains(&format!("href=\"{toc_file}\"")));
+        assert!(nav_xhtml.contains(&format!("href=\"{toc_file}\"")));
+        assert!(nav_xhtml.contains(source));
+        assert!(toc_ncx.contains(&format!("src=\"{toc_file}\"")));
+        assert!(toc_ncx.contains(source));
+
+        let chapter = read_epub_file(&mut archive, &format!("chapter_{i}.xhtml")).unwrap();
+        assert!(chapter.contains(&format!("href=\"{toc_file}\"")));
+    }
+
+    let weszlo_toc = read_epub_file(&mut archive, "toc_wesz_o.xhtml").unwrap();
+    assert!(weszlo_toc.contains("<h1>Weszło</h1>"));
+    assert!(weszlo_toc.contains("href=\"toc_sportowefakty___koszyk_wka.xhtml\""));
+    assert!(!content_opf.contains("weszło"));
+    assert!(!content_opf.contains("koszykówka"));
+}
