@@ -258,7 +258,17 @@ pub fn get_general_config(conn: &Connection) -> Result<GeneralConfig> {
 
 pub fn update_general_config(conn: &Connection, config: &GeneralConfig) -> Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO general_config (id, fetch_since_hours, image_timeout_seconds, cover_text_enabled, cover_text_color, cover_text_position, cover_text_size, cleanup_after_hours, user_agent) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO general_config (id, fetch_since_hours, image_timeout_seconds, cover_text_enabled, cover_text_color, cover_text_position, cover_text_size, cleanup_after_hours, user_agent)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(id) DO UPDATE SET
+             fetch_since_hours = excluded.fetch_since_hours,
+             image_timeout_seconds = excluded.image_timeout_seconds,
+             cover_text_enabled = excluded.cover_text_enabled,
+             cover_text_color = excluded.cover_text_color,
+             cover_text_position = excluded.cover_text_position,
+             cover_text_size = excluded.cover_text_size,
+             cleanup_after_hours = excluded.cleanup_after_hours,
+             user_agent = excluded.user_agent",
         params![
             config.fetch_since_hours,
             config.image_timeout_seconds,
@@ -269,6 +279,22 @@ pub fn update_general_config(conn: &Connection, config: &GeneralConfig) -> Resul
             config.cleanup_after_hours,
             config.user_agent.as_deref(),
         ],
+    )?;
+    Ok(())
+}
+
+pub fn get_rss_title(conn: &Connection) -> Result<String> {
+    Ok(conn
+        .query_row("SELECT rss_title FROM general_config WHERE id = 1", [], |row| row.get(0))
+        .optional()?
+        .unwrap_or_else(|| crate::util::DEFAULT_RSS_TITLE.to_string()))
+}
+
+pub fn update_rss_title(conn: &Connection, title: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO general_config (id, rss_title) VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET rss_title = excluded.rss_title",
+        [title],
     )?;
     Ok(())
 }
@@ -352,8 +378,9 @@ mod tests {
 
     #[test]
     fn test_update_general_config() {
-        let conn = Connection::open_in_memory().unwrap();
-        setup_db(&conn);
+        let conn = schema_init::init_db(":memory:").unwrap();
+        assert_eq!(get_rss_title(&conn).unwrap(), "RSS Digest");
+        update_rss_title(&conn, "Daily Dispatch").unwrap();
 
       
         let new_config = GeneralConfig {
@@ -401,6 +428,7 @@ mod tests {
         assert_eq!(fetched_config_2.cover_text_size, CoverTextSize::Small);
         assert_eq!(fetched_config_2.cleanup_after_hours, 24);
         assert_eq!(fetched_config_2.user_agent, None);
+        assert_eq!(get_rss_title(&conn).unwrap(), "Daily Dispatch");
     }
 
     #[test]
@@ -553,4 +581,3 @@ mod tests {
         assert!(get_domain_overrides(&conn).unwrap().is_empty());
     }
 }
-

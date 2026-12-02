@@ -53,6 +53,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/schedules/{id}", delete(schedule_handler::delete_schedule).put(schedule_handler::update_schedule))
         .route("/downloads", get(download_handler::list_downloads))
         .route("/cover", post(handlers::upload_cover))
+        .route("/cover/title", get(config_handler::get_rss_title).post(config_handler::update_rss_title))
         .route(
             "/email-config",
             get(email_handler::get_email_config_handler).post(email_handler::update_email_config_handler),

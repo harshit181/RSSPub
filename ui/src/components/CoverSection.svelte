@@ -1,11 +1,40 @@
 <script lang="ts">
-    import { isAuthenticated } from "../lib/store";
+    import { onMount } from "svelte";
+    import { api } from "../lib/api";
 
     let coverSrc = "/cover.jpg";
     let isUploading = false;
     let uploadStatus = "";
     let statusColor = "";
     let fileInput: HTMLInputElement;
+    let rssTitle = "";
+    let titleLoaded = false;
+    let savingTitle = false;
+    let titleStatus = "";
+
+    onMount(async () => {
+        try {
+            const config = await api("/cover/title");
+            rssTitle = config.title;
+            titleLoaded = true;
+        } catch (e: any) {
+            titleStatus = "Failed to load title: " + e.message;
+        }
+    });
+
+    async function saveTitle() {
+        savingTitle = true;
+        titleStatus = "";
+        try {
+            const config = await api("/cover/title", "POST", { title: rssTitle });
+            rssTitle = config.title;
+            titleStatus = "Title saved.";
+        } catch (e: any) {
+            titleStatus = "Failed to save title: " + e.message;
+        } finally {
+            savingTitle = false;
+        }
+    }
 
     async function uploadCover(event: Event) {
         if (!fileInput.files || fileInput.files.length === 0) return;
@@ -79,4 +108,20 @@
             </div>
         </div>
     </div>
+    <form on:submit|preventDefault={saveTitle} class="form-group">
+        <label for="rss-title">RSS EPUB Title</label>
+        <div class="input-group">
+            <input
+                type="text"
+                id="rss-title"
+                bind:value={rssTitle}
+                placeholder="RSS Digest"
+                disabled={!titleLoaded || savingTitle}
+            />
+            <button type="submit" class="add-btn" disabled={!titleLoaded || savingTitle}>
+                Save Title
+            </button>
+        </div>
+        {#if titleStatus}<span role="status">{titleStatus}</span>{/if}
+    </form>
 </section>

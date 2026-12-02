@@ -35,6 +35,16 @@ pub fn migrate_general_config_user_agent(conn: &Connection) -> Result<(), Error>
     Ok(())
 }
 
+pub fn migrate_general_config_rss_title(conn: &Connection) -> Result<(), Error> {
+    if !has_column(conn, "general_config", "rss_title") {
+        conn.execute(
+            "ALTER TABLE general_config ADD COLUMN rss_title TEXT NOT NULL DEFAULT 'RSS Digest'",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,10 +112,13 @@ mod tests {
         assert!(has_column(&conn, "schedules", "schedule_type"));
         assert!(has_column(&conn, "general_config", "cleanup_after_hours"));
         assert!(has_column(&conn, "general_config", "user_agent"));
+        assert!(has_column(&conn, "general_config", "rss_title"));
+        assert_eq!(crate::db::get_rss_title(&conn).unwrap(), "RSS Digest");
+        crate::db::update_rss_title(&conn, "Daily Dispatch").unwrap();
         drop(conn);
 
         // Re-running init_db on already initialized DB should succeed
-        let _conn2 = schema_init::init_db(path).unwrap();
+        let conn = schema_init::init_db(path).unwrap();
+        assert_eq!(crate::db::get_rss_title(&conn).unwrap(), "Daily Dispatch");
     }
 }
-
