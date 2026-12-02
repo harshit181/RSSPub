@@ -84,10 +84,8 @@ pub async fn generate_epub_data<W: Write + Seek + Send + 'static>(
         article_filenames.insert(i, format!("chapter_{}.xhtml", i));
     }
 
-    let mut next_seq_id = 0;
-
-    let master_toc_seq_id = 0;
-    next_seq_id += 1;
+    let has_master_toc = sources.len() > 1;
+    let mut next_seq_id = usize::from(has_master_toc);
 
     let mut source_toc_seq_ids = HashMap::new();
     let mut article_seq_ids = HashMap::new();
@@ -209,59 +207,57 @@ pub async fn generate_epub_data<W: Write + Seek + Send + 'static>(
         Ok(())
     });
 
-    let mut category_map:BTreeMap<String, Vec<TocEntry>> =BTreeMap::new();
-    
-    for source in sources.iter() {
-        let mut category = "Uncategorized".to_string();
-        if let Some(article) = articles_by_source[source].first() {
-            if let Some(cat) = &article.article_source.category {
-                category = cat.clone();
-            }
+    if has_master_toc {
+        let mut category_map: BTreeMap<String, Vec<TocEntry>> = BTreeMap::new();
+        for source in &sources {
+            let category = articles_by_source[source][0]
+                .article_source
+                .category
+                .clone()
+                .unwrap_or_else(|| "Uncategorized".to_string());
+            let entry = TocEntry {
+                toc_filename: source_toc_filenames[source].clone(),
+                name: source.clone(),
+            };
+            category_map.entry(category).or_default().push(entry);
         }
-        
-        let entry = TocEntry {
-            toc_filename: source_toc_filenames[source].clone(),
-            name: source.clone(),
-        };
-        
-        category_map.entry(category).or_default().push(entry);
-    }
 
-    let mut groups: Vec<CategoryGroup> = category_map.into_iter().map(|(category, sources)| {
-        CategoryGroup { category, sources }
-    }).collect();
+        let mut groups: Vec<CategoryGroup> = category_map.into_iter().map(|(category, sources)| {
+            CategoryGroup { category, sources }
+        }).collect();
 
-    groups.sort_by(|a, b| {
-        let parse_order = |cat: &str| -> (u8, u64) {
-            if cat == "Uncategorized" {
-                return (2, 0);
-            }
-            if let Some((num_str, _)) = cat.split_once('.') {
-                if let Ok(num) = num_str.parse::<u64>() {
-                    return (0, num);
+        groups.sort_by(|a, b| {
+            let parse_order = |cat: &str| -> (u8, u64) {
+                if cat == "Uncategorized" {
+                    return (2, 0);
                 }
-            }
-            (1, 0)
-        };
-        (parse_order(&a.category), &a.category).cmp(&(parse_order(&b.category), &b.category))
-    });
+                if let Some((num_str, _)) = cat.split_once('.') {
+                    if let Ok(num) = num_str.parse::<u64>() {
+                        return (0, num);
+                    }
+                }
+                (1, 0)
+            };
+            (parse_order(&a.category), &a.category).cmp(&(parse_order(&b.category), &b.category))
+        });
 
-    let master_toc_template = MasterToc { groups };
-    let master_toc_html = master_toc_template.render().map_err(|e| anyhow::anyhow!("Failed to render master TOC: {}", e))?;
-    let xhtml_wrapper = XhtmlWrapper { title: "Table of Contents", content: &master_toc_html };
-    let master_toc_content = xhtml_wrapper.render().map_err(|e| anyhow::anyhow!("Failed to render XHTML wrapper: {}", e))?;
+        let master_toc_template = MasterToc { groups };
+        let master_toc_html = master_toc_template.render().map_err(|e| anyhow::anyhow!("Failed to render master TOC: {}", e))?;
+        let xhtml_wrapper = XhtmlWrapper { title: "Table of Contents", content: &master_toc_html };
+        let master_toc_content = xhtml_wrapper.render().map_err(|e| anyhow::anyhow!("Failed to render XHTML wrapper: {}", e))?;
 
-    tx.send(CompletionMessage {
-        sequence_id: master_toc_seq_id,
-        parts: vec![EpubPart::Content {
-            filename: "toc.xhtml".to_string(),
-            title: "Table of Contents".to_string(),
-            content: master_toc_content,
-            reftype: Some(ReferenceType::Toc),
-        }],
-    })
-    .await
-    .map_err(|_| anyhow::anyhow!("Failed to send Master TOC"))?;
+        tx.send(CompletionMessage {
+            sequence_id: 0,
+            parts: vec![EpubPart::Content {
+                filename: "toc.xhtml".to_string(),
+                title: "Table of Contents".to_string(),
+                content: master_toc_content,
+                reftype: Some(ReferenceType::Toc),
+            }],
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("Failed to send Master TOC"))?;
+    }
 
     for (idx, source) in sources.iter().enumerate() {
         let source_toc_filename = source_toc_filenames[source].clone();
@@ -289,6 +285,7 @@ pub async fn generate_epub_data<W: Write + Seek + Send + 'static>(
             source_name: source.clone(),
             articles: article_entries,
             next_toc_link,
+            has_master_toc,
         };
         let source_toc_html = source_toc_template.render().map_err(|e| anyhow::anyhow!("Failed to render source TOC: {}", e))?;
         let xhtml_wrapper = XhtmlWrapper { title: source, content: &source_toc_html };
@@ -301,7 +298,7 @@ pub async fn generate_epub_data<W: Write + Seek + Send + 'static>(
                 filename: source_toc_filename,
                 title: source.clone(),
                 content: source_toc_content,
-                reftype: None,
+                reftype: (!has_master_toc).then_some(ReferenceType::Toc),
             }],
         })
         .await
