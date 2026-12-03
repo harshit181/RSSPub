@@ -1,16 +1,14 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use axum::body::Body;
 use axum::Json;
 use axum::http::{header, StatusCode};
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
+use regex::Regex;
 use tracing::info;
 use crate::models::{AppState, GenerateRequest};
 use crate::{email, processor, util};
 use crate::db::feed_db;
-
-const RSS_DIGEST: &'static str = "rss_digest_";
-const READ_IT_LATER: &'static str = "read_it_later_";
 
 pub async fn list_downloads() -> Result<Json<Vec<String>>, (StatusCode, String)> {
     list_downloads_in_dir(util::EPUB_OUTPUT_DIR).await
@@ -95,22 +93,21 @@ pub async fn generate_epub_adhoc(
 
 
 pub async fn download_latest_rss() -> Result<Response, (StatusCode, String)> {
-    download_latest_by_prefix(RSS_DIGEST).await
+    download_latest_in_dir(util::EPUB_OUTPUT_DIR, false).await
 }
 
 
 pub async fn download_latest_readlater() -> Result<Response, (StatusCode, String)> {
-    download_latest_by_prefix(READ_IT_LATER).await
+    download_latest_in_dir(util::EPUB_OUTPUT_DIR, true).await
 }
 
-async fn download_latest_by_prefix(prefix: &str) -> Result<Response, (StatusCode, String)> {
-    download_latest_by_prefix_in_dir(util::EPUB_OUTPUT_DIR, prefix).await
-}
-
-async fn download_latest_by_prefix_in_dir(
+async fn download_latest_in_dir(
     dir_path: &str,
-    prefix: &str,
+    read_it_later: bool,
 ) -> Result<Response, (StatusCode, String)> {
+    static EPUB_FILENAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^([a-z0-9_-]+)_([0-9]{8}_[0-9]{6})\.epub$").unwrap()
+    });
     let mut matching_files = Vec::new();
     let mut entries = tokio::fs::read_dir(dir_path)
         .await
@@ -128,17 +125,17 @@ async fn download_latest_by_prefix_in_dir(
         )
     })? {
         if let Ok(name) = entry.file_name().into_string() {
-            if name.starts_with(prefix) && name.ends_with(".epub") {
-                matching_files.push(name);
+            if let Some(parts) = EPUB_FILENAME.captures(&name) {
+                if (&parts[1] == util::READ_IT_LATER_SLUG) == read_it_later {
+                    matching_files.push((parts[2].to_string(), name));
+                }
             }
         }
     }
 
-    matching_files.sort_by(|a, b| b.cmp(a));
-
-    let latest_filename = matching_files.first().ok_or((
+    let (_, latest_filename) = matching_files.into_iter().max().ok_or((
         StatusCode::NOT_FOUND,
-        format!("No epub files found with prefix '{}'", prefix),
+        "No matching EPUB files found".to_string(),
     ))?;
 
     let redirect_path = format!("/epubs/{}", latest_filename);
@@ -184,12 +181,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_download_latest_by_prefix_in_dir() {
+    async fn test_download_latest_in_dir() {
         let dir = TempDir::new().unwrap();
         let dir_str = dir.path().to_str().unwrap();
 
         // 404 when no matching file
-        let err = download_latest_by_prefix_in_dir(dir_str, RSS_DIGEST)
+        let err = download_latest_in_dir(dir_str, false)
             .await
             .unwrap_err();
         assert_eq!(err.0, StatusCode::NOT_FOUND);
@@ -197,18 +194,20 @@ mod tests {
         std::fs::File::create(dir.path().join("rss_digest_20260101_080000.epub")).unwrap();
         std::fs::File::create(dir.path().join("rss_digest_20260105_090000.epub")).unwrap();
         std::fs::File::create(dir.path().join("read_it_later_20260104_100000.epub")).unwrap();
+        std::fs::File::create(dir.path().join("daily_dispatch_20260106_090000.epub")).unwrap();
+        std::fs::File::create(dir.path().join("read_it_later_digest_20260106_080000.epub")).unwrap();
         std::fs::File::create(dir.path().join("rss_digest_99999999.epub.part")).unwrap();
 
-        let rss_resp = download_latest_by_prefix_in_dir(dir_str, RSS_DIGEST)
+        let rss_resp = download_latest_in_dir(dir_str, false)
             .await
             .unwrap();
         assert_eq!(rss_resp.status(), StatusCode::TEMPORARY_REDIRECT);
         assert_eq!(
             rss_resp.headers().get(header::LOCATION).unwrap(),
-            "/epubs/rss_digest_20260105_090000.epub"
+            "/epubs/daily_dispatch_20260106_090000.epub"
         );
 
-        let ril_resp = download_latest_by_prefix_in_dir(dir_str, READ_IT_LATER)
+        let ril_resp = download_latest_in_dir(dir_str, true)
             .await
             .unwrap();
         assert_eq!(ril_resp.status(), StatusCode::TEMPORARY_REDIRECT);
@@ -218,4 +217,3 @@ mod tests {
         );
     }
 }
-

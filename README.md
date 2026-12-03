@@ -106,6 +106,8 @@ docker run -p 3000:3000 -v $(pwd)/data:/app/db rsspub
     - **Direct Download:** Download generated EPUBs from the "Downloads" section in the UI.
     - **OPDS:** Add `http://<your-server-ip>:3000/opds` to your e-reader's OPDS catalog list.
 
+To rename future RSS EPUBs, go to **Configuration → Cover Image → RSS EPUB Title**. For example, `Daily Dispatch` produces the book title `Daily Dispatch - YYYY-MM-DD` and the filename `daily_dispatch_YYYYMMDD_HHMMSS.epub`. Leave the field blank and save to restore the default, `RSS Digest`.
+
 ### Email Configuration
 
 You can configure the application to automatically send generated EPUBs via email (e.g., to your Send-to-Kindle address).

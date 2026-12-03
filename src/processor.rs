@@ -9,27 +9,34 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tracing::{info, warn};
 use crate::feed::{Article, ArticleSource};
-use crate::util::content_extractors;
+use crate::util::{content_extractors, EPUB_TIMESTAMP_FORMAT, READ_IT_LATER_SLUG};
 
 pub const READ_IT_LATER_COVER_TEXT_CONTEXT: &str = "Read it later";
 
-pub async fn generate_epub(
+pub async fn generate_and_save(
     feeds: Vec<Feed>,
-    _db: &Arc<Mutex<Connection>>,
-    output_path: &str,
+    db: &Arc<Mutex<Connection>>,
+    output_dir: &str,
     fetch_since_hours_override: Option<i32>,
     cover_text_context: Option<String>,
-) -> Result<()> {
+) -> Result<String> {
+    let started_at = Utc::now();
     info!("Fetching {} feeds...", feeds.len());
 
     let (fetched_feeds, errors) = feed::fetch_feeds(&feeds).await;
 
-    let (since, image_timeout, cover_text) = {
-        let conn = _db.lock().map_err(|_| anyhow::anyhow!("DB lock failed"))?;
+    let (since, image_timeout, cover_text, title) = {
+        let conn = db.lock().map_err(|_| anyhow::anyhow!("DB lock failed"))?;
         let config = crate::db::get_general_config(&conn)?;
+        let title = crate::db::get_rss_title(&conn)?;
         let fetch_since_hours = fetch_since_hours_override.unwrap_or(config.fetch_since_hours);
         let cover_text = cover_text_config_from_general_config(&config, cover_text_context);
-        (Utc::now() - ChronoDuration::hours(fetch_since_hours as i64), config.image_timeout_seconds, cover_text)
+        (
+            Utc::now() - ChronoDuration::hours(fetch_since_hours as i64),
+            config.image_timeout_seconds,
+            cover_text,
+            title,
+        )
     };
     info!("Filtering items since: {}", since);
     let articles = feed::filter_items(fetched_feeds, errors, since).await;
@@ -38,17 +45,28 @@ pub async fn generate_epub(
         return Err(anyhow::anyhow!("No articles found in the last 24 hours."));
     }
 
-    generate_epub_from_articles(output_path, &articles, image_timeout, cover_text).await?;
-
-    Ok(())
+    let filename = rss_epub_filename(&title, started_at);
+    let filepath = format!("{output_dir}/{filename}");
+    generate_epub_from_articles(&filepath, &articles, image_timeout, cover_text, Some(&title)).await?;
+    Ok(filename)
 }
 
-async fn generate_epub_from_articles(output_path: &str, articles: &Vec<Article>, image_timeout: i32, cover_text: CoverTextConfig) -> Result<()> {
+async fn generate_epub_from_articles(
+    output_path: &str,
+    articles: &[Article],
+    image_timeout: i32,
+    cover_text: CoverTextConfig,
+    base_title: Option<&str>,
+) -> Result<()> {
     let temp_path = get_temp_file_path(output_path);
     info!("Generating EPUB to temporary file: {:?}", temp_path);
     let file = std::fs::File::create(&temp_path)?;
 
-    match epub_gen::generate_epub_data(&articles, file, image_timeout, cover_text).await {
+    let result = match base_title {
+        Some(title) => epub_gen::generate_epub_data_with_title(articles, file, image_timeout, cover_text, title).await,
+        None => epub_gen::generate_epub_data(articles, file, image_timeout, cover_text).await,
+    };
+    match result {
         Ok(_) => {
             info!("EPUB generation successful. moving to {}", output_path);
             std::fs::rename(&temp_path, output_path)?;
@@ -78,18 +96,21 @@ fn get_temp_file_path(output_path: &str) -> PathBuf {
     temp_path
 }
 
-pub async fn generate_and_save(
-    feeds: Vec<Feed>,
-    db: &Arc<Mutex<Connection>>,
-    output_dir: &str,
-    fetch_since_hours_override: Option<i32>,
-    cover_text_context: Option<String>,
-) -> Result<String> {
-    let filename = format!("rss_digest_{}.epub", Utc::now().format("%Y%m%d_%H%M%S"));
-    let filepath = format!("{}/{}", output_dir, filename);
-
-    generate_epub(feeds, db, &filepath, fetch_since_hours_override, cover_text_context).await?;
-    Ok(filename)
+fn rss_epub_filename(title: &str, timestamp: DateTime<Utc>) -> String {
+    // Keep the title safe as a filename and URL path segment.
+    let slug = title
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+        .to_ascii_lowercase();
+    let slug = slug[..slug.len().min(200)].trim_end_matches('_');
+    let slug = match slug {
+        "" => "rss_digest",
+        READ_IT_LATER_SLUG => "read_it_later_rss",
+        _ => slug,
+    };
+    format!("{slug}_{}.epub", timestamp.format(EPUB_TIMESTAMP_FORMAT))
 }
 
 pub fn cover_text_config_from_general_config(
@@ -112,8 +133,8 @@ pub async fn generate_read_it_later_epub(
     cover_text: CoverTextConfig,
 ) -> Result<String> {
     let filename = format!(
-        "read_it_later_{}.epub",
-        Utc::now().format("%Y%m%d_%H%M%S")
+        "{READ_IT_LATER_SLUG}_{}.epub",
+        Utc::now().format(EPUB_TIMESTAMP_FORMAT)
     );
     let filepath = format!("{}/{}", output_dir, filename);
 
@@ -128,7 +149,7 @@ pub async fn generate_read_it_later_epub(
     if fetched_articles.is_empty() {
         return Err(anyhow::anyhow!("No content could be fetched."));
     }
-    generate_epub_from_articles(&filepath, &fetched_articles, image_timeout, cover_text).await?;
+    generate_epub_from_articles(&filepath, &fetched_articles, image_timeout, cover_text, None).await?;
     Ok(filename)
 }
 
@@ -160,5 +181,41 @@ async fn fetch_all_article_with_content(articles: Vec<ReadItLaterArticle>, clien
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[tokio::test]
+    async fn uses_base_title_for_rss_filename_and_epub_metadata() {
+        let date = "2026-12-02T08:09:10Z".parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(rss_epub_filename("RSS Digest", date), "rss_digest_20261202_080910.epub");
+        assert_eq!(rss_epub_filename("../Bulletin", date), "bulletin_20261202_080910.epub");
+        assert_eq!(rss_epub_filename("News & Notes", date), "news_notes_20261202_080910.epub");
+        assert_eq!(rss_epub_filename("Read It Later", date), "read_it_later_rss_20261202_080910.epub");
+
+        let title = "Daily Dispatch";
+        let dir = tempfile::tempdir().unwrap();
+        let filename = rss_epub_filename(title, date);
+        assert_eq!(filename, "daily_dispatch_20261202_080910.epub");
+        let path = dir.path().join(filename);
+        let articles = [Article {
+            title: "Article".to_string(),
+            link: "https://example.com/article".to_string(),
+            content: "<p>Article content</p>".to_string(),
+            pub_date: date,
+            article_source: ArticleSource { source: "Example Feed".to_string(), position: 0, category: None },
+        }];
+        generate_epub_from_articles(path.to_str().unwrap(), &articles, 10, CoverTextConfig::default(), Some(title))
+            .await.unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let mut opf = String::new();
+        archive.by_name("OEBPS/content.opf").unwrap().read_to_string(&mut opf).unwrap();
+        let metadata_date = opf.split_once("<dc:title>Daily Dispatch - ").unwrap().1
+            .split_once("</dc:title>").unwrap().0;
+        assert!(chrono::NaiveDate::parse_from_str(metadata_date, "%Y-%m-%d").is_ok());
     }
 }

@@ -112,7 +112,8 @@ pub fn init_db(path: &str) -> rusqlite::Result<Connection> {
             cover_text_position TEXT NOT NULL DEFAULT 'bottom-right',
             cover_text_size TEXT NOT NULL DEFAULT 'small',
             cleanup_after_hours INTEGER NOT NULL DEFAULT 48,
-            user_agent TEXT
+            user_agent TEXT,
+            rss_title TEXT NOT NULL DEFAULT 'RSS Digest'
         )",
         [],
     )?;
@@ -139,5 +140,6 @@ pub fn init_db(path: &str) -> rusqlite::Result<Connection> {
     
     migration::migrate_general_config_cleanup_after_hours(&conn)?;
     migration::migrate_general_config_user_agent(&conn)?;
+    migration::migrate_general_config_rss_title(&conn)?;
     Ok(conn)
 }

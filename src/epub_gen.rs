@@ -58,6 +58,18 @@ pub async fn generate_epub_data<W: Write + Seek + Send + 'static>(
     image_timeout_seconds: i32,
     cover_text: CoverTextConfig,
 ) -> Result<()> {
+    generate_epub_data_with_title(
+        articles, output, image_timeout_seconds, cover_text, crate::util::DEFAULT_RSS_TITLE,
+    ).await
+}
+
+pub(crate) async fn generate_epub_data_with_title<W: Write + Seek + Send + 'static>(
+    articles: &[Article],
+    output: W,
+    image_timeout_seconds: i32,
+    cover_text: CoverTextConfig,
+    base_title: &str,
+) -> Result<()> {
     use crate::models::epub_message::{CompletionMessage, EpubPart};
     use crate::util;
     use std::collections::HashMap;
@@ -113,6 +125,7 @@ pub async fn generate_epub_data<W: Write + Seek + Send + 'static>(
     let (tx_m, mut rx_m) = tokio::sync::mpsc::channel::<CompletionMessage>(32);
     let counter = Arc::new(AtomicUsize::new(0));
     let counter_again = Arc::clone(&counter);
+    let base_title = base_title.to_owned();
     let builder_handle = tokio::task::spawn_blocking(move || -> Result<()> {
         let mut builder =
             EpubBuilder::new(ZipLibrary::new().map_err(|e| anyhow::anyhow!("{}", e))?)
@@ -128,7 +141,7 @@ pub async fn generate_epub_data<W: Write + Seek + Send + 'static>(
         builder
             .metadata(
                 "title",
-                format!("RSS Digest - {}", Utc::now().format("%Y-%m-%d")),
+                format!("{base_title} - {}", Utc::now().format("%Y-%m-%d")),
             )
             .map_err(|e| anyhow::anyhow!("{}", e))?;
 

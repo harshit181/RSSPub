@@ -8,6 +8,9 @@ pub use client::get_client;
 
 pub const EPUB_OUTPUT_DIR: &str = "epubs";
 pub const COVER_LOCATION: &str = "static/cover.jpg";
+pub const DEFAULT_RSS_TITLE: &str = "RSS Digest";
+pub const EPUB_TIMESTAMP_FORMAT: &str = "%Y%m%d_%H%M%S";
+pub const READ_IT_LATER_SLUG: &str = "read_it_later";
 pub fn clean_html(html: &str) -> String {
     let mut builder = Builder::new();
     builder.add_tags(&[
@@ -116,4 +119,3 @@ mod tests {
         assert!(fixed.contains(r#"<img src="b.jpg" />"#));
     }
 }
-
