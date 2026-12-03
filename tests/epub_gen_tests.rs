@@ -139,15 +139,8 @@ async fn test_generate_epub_with_multiple_sources() {
 
 #[tokio::test]
 async fn test_generate_epub_empty_articles() {
-    let articles: Vec<Article> = vec![];
-    
-    let temp_file = NamedTempFile::new().expect("Failed to create temp file");
-    let file = File::create(temp_file.path()).expect("Failed to create file");
-    
-    let result = generate_epub_data(&articles, file, 30, CoverTextConfig::default()).await;
-    
-    // Should succeed even with empty articles (creates just the TOC)
-    assert!(result.is_ok(), "EPUB generation should succeed with empty articles");
+    let mut archive = extract_epub(generate_epub_to_vec(&[]).await);
+    assert!(read_epub_file(&mut archive, "toc.xhtml").is_none());
 }
 
 // ============================================================================
@@ -171,6 +164,8 @@ async fn test_master_toc_structure() {
     assert!(master_toc.contains("</ul>"), "Should close unordered list");
     assert!(master_toc.contains("toc_source_alpha.xhtml"), "Should link to Source Alpha TOC");
     assert!(master_toc.contains("toc_source_beta.xhtml"), "Should link to Source Beta TOC");
+    let source_toc = read_epub_file(&mut archive, "toc_source_alpha.xhtml").unwrap();
+    assert!(source_toc.contains("href=\"toc.xhtml\">Back to Master TOC"));
 }
 
 #[tokio::test]
@@ -183,11 +178,13 @@ async fn test_source_toc_structure() {
     let epub_data = generate_epub_to_vec(&articles).await;
     let mut archive = extract_epub(epub_data);
     let source_toc = read_epub_file(&mut archive, "toc_my_feed.xhtml").unwrap();
+    assert!(read_epub_file(&mut archive, "toc.xhtml").is_none());
+    let nav = read_epub_file(&mut archive, "nav.xhtml").unwrap();
+    assert!(nav.contains("epub:type=\"toc\" href=\"toc_my_feed.xhtml\""));
     
     // Check for proper structure
     assert!(source_toc.contains("My Feed"), "Should have source name as heading");
-    assert!(source_toc.contains("Back to Master TOC"), "Should have back link");
-    assert!(source_toc.contains("toc.xhtml"), "Should link back to master TOC");
+    assert!(!source_toc.contains("Back to Master TOC"));
     assert!(source_toc.contains("chapter_0.xhtml"), "Should link to first article");
     assert!(source_toc.contains("chapter_1.xhtml"), "Should link to second article");
     assert!(source_toc.contains("First Article"), "Should show first article title");
@@ -209,10 +206,9 @@ async fn test_toc_escaping_special_characters() {
     
     let epub_data = generate_epub_to_vec(&articles).await;
     let mut archive = extract_epub(epub_data);
-    let master_toc = read_epub_file(&mut archive, "toc.xhtml").unwrap();
-    
-    // Source name in TOC should not have unescaped angle brackets
-    assert!(master_toc.contains("Source with Tags"), "Should contain source name");
+    let source_toc = read_epub_file(&mut archive, "toc_source_with_tags.xhtml").unwrap();
+
+    assert!(source_toc.contains("Article with &#60;special&#62; &#38;"));
 }
 
 #[tokio::test]
@@ -426,6 +422,7 @@ async fn test_unique_sources_preserved() {
         create_simple_article("Article 1", "Duplicate Source", 0),
         create_simple_article("Article 2", "Duplicate Source", 0),
         create_simple_article("Article 3", "Duplicate Source", 0),
+        create_simple_article("Another Article", "Another Source", 1),
     ];
     
     let epub_data = generate_epub_to_vec(&articles).await;
@@ -1044,4 +1041,3 @@ async fn test_epub_with_cover_text_enabled() {
         assert!(cover_xhtml.is_some(), "cover.xhtml should exist when static/cover.jpg exists");
     }
 }
-
