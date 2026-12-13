@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use tokio::fs;
 use askama::Template;
 
@@ -27,9 +27,10 @@ pub async fn generate_opds_feed(base_url: &str, dir_path: &str) -> Result<String
         if path.extension().and_then(|s| s.to_str()) == Some("epub") {
             if let Ok(metadata) = fs::metadata(&path).await {
                 if let Ok(modified) = metadata.modified() {
-                    let modified: DateTime<Utc> = modified.into();
-                    let filename = path.file_name().unwrap().to_string_lossy().to_string();
-                    entries.push((filename, modified));
+                    if let Ok(modified) = Timestamp::try_from(modified) {
+                        let filename = path.file_name().unwrap().to_string_lossy().to_string();
+                        entries.push((filename, modified));
+                    }
                 }
             }
         }
@@ -38,17 +39,17 @@ pub async fn generate_opds_feed(base_url: &str, dir_path: &str) -> Result<String
     entries.sort_by(|a, b| b.1.cmp(&a.1));
 
     let updated = if let Some(first) = entries.first() {
-        first.1.to_rfc3339()
+        first.1.to_string()
     } else {
-        Utc::now().to_rfc3339()
+        Timestamp::now().to_string()
     };
 
     let template_entries: Vec<OpdsEntry> = entries.iter().map(|(filename, modified)| {
-        let date_str = modified.format("%Y-%m-%d").to_string();
+        let date_str = modified.strftime("%Y-%m-%d").to_string();
         let download_url = format!("{}/epubs/{}", base_url, filename);
         OpdsEntry {
             filename,
-            modified: modified.to_rfc3339(),
+            modified: modified.to_string(),
             date_str,
             download_url,
         }

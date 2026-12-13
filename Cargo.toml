@@ -4,12 +4,11 @@ version = "0.110.1"
 edition = "2024"
 
 [dependencies]
-feed-rs = "3.0.0"
+feed-rs = "3.1.0"
 reqwest = { version = "0.13.4", features = ["json", "blocking", "cookies", "rustls", "charset"],default-features = false }
 tokio = { version = "1.52", features = ["full"] }
 epub-builder = "0.8.3"
-chrono = { version = "0.4.45", features = ["serde"] }
-chrono-tz = { version = "0.10.4", features = ["serde"] }
+jiff = "1.1.1"
 serde = { version = "1.0", features = ["derive"] }
 anyhow = "1.0" # For error handling
 axum = { version = "0.8.8", features = ["multipart"] }
@@ -18,7 +17,7 @@ tower = { version = "0.5.3", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 dom_smoothie = "0.20.0"
-rusqlite = { version = "0.43.0", features = ["bundled","fallible_uint"] }
+rusqlite = { version = "0.44.0", features = ["bundled","fallible_uint"] }
 tokio-cron-scheduler = "0.15.1"
 opml = "1.1.6"
 lettre = { version = "0.11.22",default-features = false, features = ["tokio1", "tokio1-rustls-tls", "smtp-transport","builder"] }

@@ -1,4 +1,4 @@
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::{civil, tz::TimeZone, Timestamp};
 use rsspub::feed::{Article, ArticleSource};
 use rsspub::epub_gen::{generate_epub_data, CoverTextConfig};
 use std::fs::File;
@@ -24,7 +24,7 @@ fn create_article(
     title: &str,
     link: &str,
     content: &str,
-    pub_date: DateTime<Utc>,
+    pub_date: Timestamp,
     source: &str,
     position: i64,
 ) -> Article {
@@ -43,7 +43,7 @@ fn create_simple_article(title: &str, source: &str, position: i64) -> Article {
         title,
         &format!("https://example.com/{}", title.replace(' ', "-").to_lowercase()),
         &format!("<p>Content for article: {}</p>", title),
-        Utc::now(),
+        Timestamp::now(),
         source,
         position,
     )
@@ -198,7 +198,7 @@ async fn test_toc_escaping_special_characters() {
             "Article with <special> & \"characters\"",
             "https://example.com/article",
             "<p>Content</p>",
-            Utc::now(),
+            Timestamp::now(),
             "Source with Tags",
             0,
         ),
@@ -218,7 +218,7 @@ async fn test_master_toc_category_ordering() {
             title: "Art 1".to_string(),
             link: "https://example.com/art1".to_string(),
             content: "<p>Content 1</p>".to_string(),
-            pub_date: Utc::now(),
+            pub_date: Timestamp::now(),
             article_source: ArticleSource {
                 source: "Source C".to_string(),
                 position: 2,
@@ -229,7 +229,7 @@ async fn test_master_toc_category_ordering() {
             title: "Art 2".to_string(),
             link: "https://example.com/art2".to_string(),
             content: "<p>Content 2</p>".to_string(),
-            pub_date: Utc::now(),
+            pub_date: Timestamp::now(),
             article_source: ArticleSource {
                 source: "Source A".to_string(),
                 position: 0,
@@ -240,7 +240,7 @@ async fn test_master_toc_category_ordering() {
             title: "Art 3".to_string(),
             link: "https://example.com/art3".to_string(),
             content: "<p>Content 3</p>".to_string(),
-            pub_date: Utc::now(),
+            pub_date: Timestamp::now(),
             article_source: ArticleSource {
                 source: "Source B".to_string(),
                 position: 1,
@@ -251,7 +251,7 @@ async fn test_master_toc_category_ordering() {
             title: "Art 4".to_string(),
             link: "https://example.com/art4".to_string(),
             content: "<p>Content 4</p>".to_string(),
-            pub_date: Utc::now(),
+            pub_date: Timestamp::now(),
             article_source: ArticleSource {
                 source: "Source D".to_string(),
                 position: 3,
@@ -284,7 +284,7 @@ async fn test_article_content_basic() {
         "Title Test",
         "https://example.com/test",
         "<p>Content with some text</p>",
-        Utc::now(),
+        Timestamp::now(),
         "Test Source",
         0,
     )];
@@ -313,7 +313,7 @@ async fn test_article_with_html_content() {
         "HTML Article",
         "https://example.com/html",
         html_content,
-        Utc::now(),
+        Timestamp::now(),
         "HTML Source",
         0,
     )];
@@ -335,7 +335,7 @@ async fn test_article_with_unicode() {
         "Unicode Article",
         "https://example.com/unicode",
         "<p>Content with special chars: € £ ¥</p>",
-        Utc::now(),
+        Timestamp::now(),
         "International News",
         0,
     )];
@@ -351,7 +351,11 @@ async fn test_article_with_unicode() {
 
 #[tokio::test]
 async fn test_article_metadata_formatting() {
-    let pub_date = Utc.with_ymd_and_hms(2025, 6, 15, 14, 30, 0).unwrap();
+    let pub_date = civil::date(2025, 6, 15)
+        .at(14, 30, 0, 0)
+        .to_zoned_datetime(TimeZone::UTC)
+        .unwrap()
+        .timestamp();
     
     let articles = vec![create_article(
         "Metadata Test Article",
@@ -495,7 +499,7 @@ async fn test_long_article_content() {
         "Long Article",
         "https://example.com/long",
         &long_content,
-        Utc::now(),
+        Timestamp::now(),
         "Long Content Source",
         0,
     )];
@@ -511,7 +515,7 @@ async fn test_empty_article_content() {
         "Empty Content Article",
         "https://example.com/empty",
         "",
-        Utc::now(),
+        Timestamp::now(),
         "Empty Source",
         0,
     )];
@@ -528,7 +532,7 @@ async fn test_empty_title() {
         "",
         "https://example.com/notitle",
         "<p>Content without title</p>",
-        Utc::now(),
+        Timestamp::now(),
         "No Title Source",
         0,
     )];
@@ -628,7 +632,7 @@ async fn test_html_cleaning_removes_scripts() {
         "Script Test",
         "https://example.com/script",
         "<p>Good content</p><script>evil()</script><p>More good content</p>",
-        Utc::now(),
+        Timestamp::now(),
         "Script Source",
         0,
     )];
@@ -649,7 +653,7 @@ async fn test_self_closing_tags_fixed() {
         "Self-closing Test",
         "https://example.com/selfclose",
         "<p>Text with breaks</p>",
-        Utc::now(),
+        Timestamp::now(),
         "Self-closing Source",
         0,
     )];
@@ -668,7 +672,7 @@ async fn test_ampersand_in_content() {
         "R and D Department",
         "https://example.com/rd",
         "<p>Tom and Jerry and Friends</p>",
-        Utc::now(),
+        Timestamp::now(),
         "News Updates",
         0,
     )];
@@ -692,7 +696,7 @@ async fn test_multiple_feeds_integration() {
             "Tech News 1",
             "https://example.com/tech1",
             "<p>Latest tech news</p>",
-            Utc::now(),
+            Timestamp::now(),
             "TechCrunch",
             0,
         ),
@@ -700,7 +704,7 @@ async fn test_multiple_feeds_integration() {
             "Tech News 2",
             "https://example.com/tech2",
             "<p>More tech news</p>",
-            Utc::now(),
+            Timestamp::now(),
             "TechCrunch",
             0,
         ),
@@ -708,7 +712,7 @@ async fn test_multiple_feeds_integration() {
             "Sports Update",
             "https://example.com/sports1",
             "<p>Latest sports news</p>",
-            Utc::now(),
+            Timestamp::now(),
             "ESPN",
             1,
         ),
@@ -716,7 +720,7 @@ async fn test_multiple_feeds_integration() {
             "World News",
             "https://example.com/world1",
             "<p>Global news update</p>",
-            Utc::now(),
+            Timestamp::now(),
             "BBC World",
             2,
         ),
@@ -853,7 +857,7 @@ async fn test_master_toc_non_numeric_and_shared_categories() {
             title: "U1".to_string(),
             link: "https://example.com/u1".to_string(),
             content: "<p>u1</p>".to_string(),
-            pub_date: Utc::now(),
+            pub_date: Timestamp::now(),
             article_source: ArticleSource {
                 source: "Uncat Feed".to_string(),
                 position: 0,
@@ -864,7 +868,7 @@ async fn test_master_toc_non_numeric_and_shared_categories() {
             title: "N1".to_string(),
             link: "https://example.com/n1".to_string(),
             content: "<p>n1</p>".to_string(),
-            pub_date: Utc::now(),
+            pub_date: Timestamp::now(),
             article_source: ArticleSource {
                 source: "Plain Cat Feed".to_string(),
                 position: 1,
@@ -875,7 +879,7 @@ async fn test_master_toc_non_numeric_and_shared_categories() {
             title: "C1".to_string(),
             link: "https://example.com/c1".to_string(),
             content: "<p>c1</p>".to_string(),
-            pub_date: Utc::now(),
+            pub_date: Timestamp::now(),
             article_source: ArticleSource {
                 source: "Tech One".to_string(),
                 position: 2,
@@ -886,7 +890,7 @@ async fn test_master_toc_non_numeric_and_shared_categories() {
             title: "C2".to_string(),
             link: "https://example.com/c2".to_string(),
             content: "<p>c2</p>".to_string(),
-            pub_date: Utc::now(),
+            pub_date: Timestamp::now(),
             article_source: ArticleSource {
                 source: "Tech Two".to_string(),
                 position: 3,
@@ -925,7 +929,7 @@ async fn test_xhtml_sanitization_entities_attributes_and_void_tags() {
         "Sanitization & Escaping <Test>",
         "https://example.com/sanitize?a=1&b=2",
         tricky_html,
-        Utc::now(),
+        Timestamp::now(),
         "Sanitize Source",
         0,
     )];
@@ -990,7 +994,7 @@ async fn test_epub_generation_with_embedded_and_failing_images() {
         "Image Article",
         "https://example.com/img-article",
         &html,
-        Utc::now(),
+        Timestamp::now(),
         "Image Source",
         0,
     )];

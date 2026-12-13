@@ -2,7 +2,7 @@ use crate::epub_gen::CoverTextConfig;
 use crate::models::{Feed, GeneralConfig, ReadItLaterArticle};
 use crate::{epub_gen, feed};
 use anyhow::Result;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use reqwest::Client;
 use rusqlite::Connection;
 use std::path::PathBuf;
@@ -20,7 +20,7 @@ pub async fn generate_and_save(
     fetch_since_hours_override: Option<i32>,
     cover_text_context: Option<String>,
 ) -> Result<String> {
-    let started_at = Utc::now();
+    let started_at = Timestamp::now();
     info!("Fetching {} feeds...", feeds.len());
 
     let (fetched_feeds, errors) = feed::fetch_feeds(&feeds).await;
@@ -32,7 +32,8 @@ pub async fn generate_and_save(
         let fetch_since_hours = fetch_since_hours_override.unwrap_or(config.fetch_since_hours);
         let cover_text = cover_text_config_from_general_config(&config, cover_text_context);
         (
-            Utc::now() - ChronoDuration::hours(fetch_since_hours as i64),
+            Timestamp::now()
+                .checked_sub(SignedDuration::from_hours(fetch_since_hours as i64))?,
             config.image_timeout_seconds,
             cover_text,
             title,
@@ -96,7 +97,7 @@ fn get_temp_file_path(output_path: &str) -> PathBuf {
     temp_path
 }
 
-fn rss_epub_filename(title: &str, timestamp: DateTime<Utc>) -> String {
+fn rss_epub_filename(title: &str, timestamp: Timestamp) -> String {
     // Keep the title safe as a filename and URL path segment.
     let slug = title
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
@@ -110,7 +111,7 @@ fn rss_epub_filename(title: &str, timestamp: DateTime<Utc>) -> String {
         READ_IT_LATER_SLUG => "read_it_later_rss",
         _ => slug,
     };
-    format!("{slug}_{}.epub", timestamp.format(EPUB_TIMESTAMP_FORMAT))
+    format!("{slug}_{}.epub", timestamp.strftime(EPUB_TIMESTAMP_FORMAT))
 }
 
 pub fn cover_text_config_from_general_config(
@@ -134,7 +135,7 @@ pub async fn generate_read_it_later_epub(
 ) -> Result<String> {
     let filename = format!(
         "{READ_IT_LATER_SLUG}_{}.epub",
-        Utc::now().format(EPUB_TIMESTAMP_FORMAT)
+        Timestamp::now().strftime(EPUB_TIMESTAMP_FORMAT)
     );
     let filepath = format!("{}/{}", output_dir, filename);
 
@@ -163,9 +164,10 @@ async fn fetch_all_article_with_content(articles: Vec<ReadItLaterArticle>, clien
                     title,
                     link: article.url.clone(),
                     content,
-                    pub_date: DateTime::parse_from_rfc3339(&article.created_at)
-                        .map(|dt| dt.with_timezone(&Utc))
-                        .unwrap_or_else(|_| Utc::now()),
+                    pub_date: article
+                        .created_at
+                        .parse::<Timestamp>()
+                        .unwrap_or_else(|_| Timestamp::now()),
                     article_source,
                 });
             }
@@ -176,7 +178,7 @@ async fn fetch_all_article_with_content(articles: Vec<ReadItLaterArticle>, clien
                     title: format!("Error: {}", article.url),
                     link: article.url.clone(),
                     content: format!("<p>Failed to fetch content: {}</p>", e),
-                    pub_date: Utc::now(),
+                    pub_date: Timestamp::now(),
                     article_source,
                 });
             }
@@ -191,7 +193,7 @@ mod tests {
 
     #[tokio::test]
     async fn uses_base_title_for_rss_filename_and_epub_metadata() {
-        let date = "2026-12-02T08:09:10Z".parse::<DateTime<Utc>>().unwrap();
+        let date = "2026-12-02T08:09:10Z".parse::<Timestamp>().unwrap();
         assert_eq!(rss_epub_filename("RSS Digest", date), "rss_digest_20261202_080910.epub");
         assert_eq!(rss_epub_filename("../Bulletin", date), "bulletin_20261202_080910.epub");
         assert_eq!(rss_epub_filename("News & Notes", date), "news_notes_20261202_080910.epub");
@@ -216,6 +218,6 @@ mod tests {
         archive.by_name("OEBPS/content.opf").unwrap().read_to_string(&mut opf).unwrap();
         let metadata_date = opf.split_once("<dc:title>Daily Dispatch - ").unwrap().1
             .split_once("</dc:title>").unwrap().0;
-        assert!(chrono::NaiveDate::parse_from_str(metadata_date, "%Y-%m-%d").is_ok());
+        assert!(jiff::civil::Date::strptime("%Y-%m-%d", metadata_date).is_ok());
     }
 }

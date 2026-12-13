@@ -1,5 +1,5 @@
 use std::hash::{Hash};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use feed_rs::model::Feed;
 use feed_rs::parser;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ pub struct Article {
     pub title: String,
     pub link: String,
     pub content: String,
-    pub pub_date: DateTime<Utc>,
+    pub pub_date: Timestamp,
     pub article_source: ArticleSource,
 }
 
@@ -95,7 +95,7 @@ pub async fn fetch_feeds(
 pub async fn filter_items(
     feeds: Vec<FeedWrapper>,
     errors: Vec<(String, String)>,
-    since: DateTime<Utc>,
+    since: Timestamp,
 ) -> Vec<Article> {
     let mut articles = Vec::new();
     let client = crate::util::get_client();
@@ -111,7 +111,7 @@ pub async fn filter_items(
             title: format!("Error loading feed: {}", url),
             link: url.clone(),
             content: format!("<h1>Error loading feed</h1><p><strong>URL:</strong> {}</p><p><strong>Error:</strong> {}</p>", url, error_msg),
-            pub_date: Utc::now(),
+            pub_date: Timestamp::now(),
             article_source,
         });
     }
@@ -130,7 +130,8 @@ pub async fn filter_items(
             .or_else(|| feed.title.map(|t| t.content))
             .unwrap_or_else(|| "Unknown Source".to_string());
         for entry in feed.entries {
-            if let Some(pub_date) = entry.published.or(entry.updated) {
+            if let Some(pub_date) = entry.published.as_ref().or(entry.updated.as_ref()).map(|zdt| zdt.timestamp())
+            {
                 if pub_date >= since {
                     let title = entry
                         .title

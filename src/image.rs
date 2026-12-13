@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tempfile::NamedTempFile;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
+use jiff::Timestamp;
 use tracing::{error, info, warn};
 
 pub async fn process_images(html: &str) -> (String, Vec<(String, NamedTempFile, String)>) {
@@ -52,7 +53,7 @@ pub async fn process_images(html: &str) -> (String, Vec<(String, NamedTempFile, 
                             let extension = "jpg";
                             let filename = format!(
                                 "image_{}_{}.{}",
-                                chrono::Utc::now().timestamp_millis(),
+                                Timestamp::now().as_millisecond(),
                                 i,
                                 extension
                             );

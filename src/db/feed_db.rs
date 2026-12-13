@@ -1,4 +1,4 @@
-use chrono::Utc;
+use jiff::Timestamp;
 use rusqlite::{params, Connection};
 use crate::models::{ContentProcessor, Feed, FeedPosition, ProcessorType};
 
@@ -14,7 +14,7 @@ pub fn add_feed(
 
     conn.execute(
         "INSERT OR IGNORE INTO feeds (url, name, concurrency_limit, position, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![url, name, concurrency_limit, next_position, Utc::now().to_rfc3339()],
+        params![url, name, concurrency_limit, next_position, Timestamp::now().to_string()],
     )?;
     let x = conn.last_insert_rowid();
     Ok(x)
