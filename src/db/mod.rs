@@ -1,4 +1,4 @@
-use chrono::Utc;
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Result, Transaction, params};
 
 use crate::models::{CoverTextColor, CoverTextPosition, CoverTextSize, DomainOverride, EmailConfig, GeneralConfig, ProcessorType, ReadItLaterArticle, Schedule};
@@ -20,7 +20,7 @@ pub fn add_schedule(
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "INSERT INTO schedules (cron_expression, active, schedule_type, timezone, override_to_email, fetch_since_hours_override, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![cron_expression, true, schedule_type, timezone, override_to_email, fetch_since_hours_override, Utc::now().to_rfc3339()],
+        params![cron_expression, true, schedule_type, timezone, override_to_email, fetch_since_hours_override, Timestamp::now().to_string()],
     )?;
     let schedule_id = tx.last_insert_rowid();
     save_schedule_categories(&tx, schedule_id, category_ids)?;
@@ -157,7 +157,7 @@ pub fn save_email_config(conn: &Connection, config: &EmailConfig) -> Result<()> 
 pub fn add_read_it_later_article(conn: &Connection, url: &str) -> Result<()> {
     conn.execute(
         "INSERT OR IGNORE INTO read_it_later (url, created_at) VALUES (?1, ?2)",
-        params![url, Utc::now().to_rfc3339()],
+        params![url, Timestamp::now().to_string()],
     )?;
     Ok(())
 }
@@ -307,7 +307,7 @@ pub fn add_domain_override(
 ) -> Result<i64> {
     conn.execute(
         "INSERT OR REPLACE INTO domain_override (domain, processor, custom_config, created_at) VALUES (?1, ?2, ?3, ?4)",
-        params![domain.to_lowercase(), processor.to_i32(), custom_config, Utc::now().to_rfc3339()],
+        params![domain.to_lowercase(), processor.to_i32(), custom_config, Timestamp::now().to_string()],
     )?;
     Ok(conn.last_insert_rowid())
 }

@@ -1,4 +1,4 @@
-use chrono::Utc;
+use jiff::Timestamp;
 use rusqlite::{params, Connection};
 use crate::models::{Category, CategoryPosition};
 
@@ -9,7 +9,7 @@ pub fn add_category(conn: &Connection, name: &str) -> rusqlite::Result<i64> {
 
     conn.execute(
         "INSERT INTO categories (name, position, created_at) VALUES (?1, ?2, ?3)",
-        params![name, next_position, Utc::now().to_rfc3339()],
+        params![name, next_position, Timestamp::now().to_string()],
     )?;
     Ok(conn.last_insert_rowid())
 }

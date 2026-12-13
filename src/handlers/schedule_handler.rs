@@ -2,8 +2,9 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::Json;
 use axum::http::StatusCode;
-use chrono_tz::Tz;
-use chrono::{Local, Timelike, Datelike};
+use jiff::civil::{DateTime as CivilDateTime, Time as CivilTime, Weekday};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use tracing::{info, warn};
 use crate::{db, email, scheduler};
 use crate::models::{AddScheduleRequest, AppState, ScheduleResponse};
@@ -24,13 +25,20 @@ pub async fn list_schedules(
     for s in schedules {
         let parts: Vec<&str> = s.cron_expression.split_whitespace().collect();
         if parts.len() >= 5 {
-            if let (Ok(minute), Ok(hour)) = (parts[1].parse::<u32>(), parts[2].parse::<u32>()) {
-                let now = Local::now();
-                if let Some(date) = now.date_naive().and_hms_opt(hour, minute, 0) {
-                    if let Some(local_dt) = date.and_local_timezone(Local).single() {
+            if let (Ok(minute), Ok(hour)) = (parts[1].parse::<i8>(), parts[2].parse::<i8>()) {
+                let now = ZonedDateTime::now();
+                if let Ok(time) = CivilTime::new(hour, minute, 0, 0) {
+                    let dt = CivilDateTime::from_parts(now.date(), time);
+                    if let Ok(local_dt) = TimeZone::system()
+                        .to_ambiguous_zoned_datetime(dt)
+                        .unambiguous()
+                    {
                         response.push(ScheduleResponse {
                             id: s.id.unwrap_or_default(),
-                            time: local_dt.to_rfc3339(),
+                            time: local_dt
+                                .timestamp()
+                                .display_with_offset(local_dt.offset())
+                                .to_string(),
                             active: s.active,
                             schedule_type: s.schedule_type,
                             cron_expression: s.cron_expression.clone(),
@@ -136,20 +144,23 @@ pub async fn update_schedule(
 }
 
 fn build_cron_expression(payload: &AddScheduleRequest) -> Result<String, (StatusCode, String)> {
-    let tz: Tz = payload
-        .timezone
-        .parse()
+    let tz = TimeZone::get(&payload.timezone)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid timezone: {}", e)))?;
 
-    let now_in_tz = chrono::Utc::now().with_timezone(&tz);
+    let now_in_tz = Timestamp::now().to_zoned_datetime(tz.clone());
 
-    let target_time_in_tz = now_in_tz
-        .date_naive()
-        .and_hms_opt(payload.hour, payload.minute, 0)
-        .ok_or((StatusCode::BAD_REQUEST, "Invalid time".to_string()))?
-        .and_local_timezone(tz)
-        .unwrap();
-    let target_in_server = target_time_in_tz.with_timezone(&Local);
+    let hour = i8::try_from(payload.hour)
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid time".to_string()))?;
+    let minute = i8::try_from(payload.minute)
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid time".to_string()))?;
+    let target_time = CivilTime::new(hour, minute, 0, 0)
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid time".to_string()))?;
+    let target_time_in_tz = tz
+        .to_zoned_datetime(CivilDateTime::from_parts(now_in_tz.date(), target_time))
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid time".to_string()))?;
+
+    let server_tz = TimeZone::system();
+    let target_in_server = target_time_in_tz.with_time_zone(server_tz.clone());
 
     let server_hour = target_in_server.hour();
     let server_minute = target_in_server.minute();
@@ -159,38 +170,54 @@ fn build_cron_expression(payload: &AddScheduleRequest) -> Result<String, (Status
             let day = payload
                 .day_of_week
                 .ok_or((StatusCode::BAD_REQUEST, "Missing day of week".to_string()))?;
-            let mut current = target_time_in_tz;
-            let target_weekday = chrono::Weekday::try_from(day as u8)
+            let day_i8 = i8::try_from(day)
                 .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid day of week".to_string()))?;
+            let target_weekday = Weekday::from_monday_zero_offset(day_i8)
+                .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid day of week".to_string()))?;
+            let mut current = target_time_in_tz;
             while current.weekday() != target_weekday {
-                current = current + chrono::Duration::days(1);
+                current = current
+                    .checked_add(1.day())
+                    .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid date".to_string()))?;
             }
-            let target_in_server = current.with_timezone(&Local);
+            let target_in_server = current.with_time_zone(server_tz);
             format!(
                 "0 {} {} * * {}",
                 target_in_server.minute(),
                 target_in_server.hour(),
-                target_in_server.weekday().num_days_from_sunday()
+                target_in_server.weekday().to_sunday_zero_offset()
             )
         }
         "monthly" => {
             let day = payload
                 .day_of_month
                 .ok_or((StatusCode::BAD_REQUEST, "Missing day of month".to_string()))?;
-            let current = target_time_in_tz;
-            let candidate = current.date_naive().with_day(day);
-            if candidate.is_none() {
-                return Err((
+            let day_i8 = i8::try_from(day).map_err(|_| {
+                (
                     StatusCode::BAD_REQUEST,
                     "Invalid day of month for current month".to_string(),
-                ));
-            }
-            let dt = candidate
-                .unwrap()
-                .and_time(current.time())
-                .and_local_timezone(tz)
-                .unwrap();
-            let target_in_server = dt.with_timezone(&Local);
+                )
+            })?;
+            let candidate = target_time_in_tz
+                .date()
+                .with()
+                .day(day_i8)
+                .build()
+                .map_err(|_| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        "Invalid day of month for current month".to_string(),
+                    )
+                })?;
+            let dt = tz
+                .to_zoned_datetime(CivilDateTime::from_parts(candidate, target_time_in_tz.time()))
+                .map_err(|_| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        "Invalid day of month for current month".to_string(),
+                    )
+                })?;
+            let target_in_server = dt.with_time_zone(server_tz);
             format!(
                 "0 {} {} {} * *",
                 target_in_server.minute(),

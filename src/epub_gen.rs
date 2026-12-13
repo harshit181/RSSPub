@@ -6,7 +6,7 @@ use crate::image::process_images;
 use crate::templates::{XhtmlWrapper, MasterToc, TocEntry, SourceToc, ArticleEntry, ArticleTemplate, CategoryGroup, CoverTemplate};
 use anyhow::Result;
 use askama::Template;
-use chrono::Utc;
+use jiff::Timestamp;
 use epub_builder::{EpubBuilder, EpubContent, EpubVersion, ReferenceType, ZipLibrary};
 use indicatif::{ProgressBar, ProgressStyle};
 use std::env;
@@ -139,7 +139,7 @@ pub(crate) async fn generate_epub_data_with_title<W: Write + Seek + Send + 'stat
         builder
             .metadata(
                 "title",
-                format!("{base_title} - {}", Utc::now().format("%Y-%m-%d")),
+                format!("{base_title} - {}", Timestamp::now().strftime("%Y-%m-%d")),
             )
             .map_err(|e| anyhow::anyhow!("{}", e))?;
 
@@ -342,7 +342,7 @@ pub(crate) async fn generate_epub_data_with_title<W: Write + Seek + Send + 'stat
             let article_template = ArticleTemplate {
                 title: &article.title,
                 source: &article.article_source.source,
-                pub_date: article.pub_date.format("%Y-%m-%d %H:%M").to_string(),
+                pub_date: article.pub_date.strftime("%Y-%m-%d %H:%M").to_string(),
                 content: &fixed_content,
                 original_link: &article.link,
                 back_link,
@@ -499,14 +499,14 @@ mod tests {
     #[test]
     fn generates_prev_next_links_per_source_only() {
         use super::{generate_prev_next_links, Article, ArticleSource};
-        use chrono::Utc;
+        use jiff::Timestamp;
         use std::collections::HashMap;
 
         let make_art = |title: &str, source: &str, pos: i64| Article {
             title: title.to_string(),
             link: "https://example.com".to_string(),
             content: "<p>body</p>".to_string(),
-            pub_date: Utc::now(),
+            pub_date: Timestamp::now(),
             article_source: ArticleSource {
                 position: pos,
                 source: source.to_string(),
@@ -632,7 +632,7 @@ fn generate_cover_image(cover_data: &Vec<u8>, cover_text: &CoverTextConfig) -> V
                         lines.push(context.to_string());
                     }
                 }
-                lines.push(Utc::now().format("%Y-%m-%d %H:%M").to_string());
+                lines.push(Timestamp::now().strftime("%Y-%m-%d %H:%M").to_string());
 
                 let scaled_font = font.as_scaled(scale);
                 let line_widths: Vec<u32> = lines
