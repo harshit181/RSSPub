@@ -42,6 +42,7 @@ async fn main() {
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| "rsspub=info".into()))
         .init();
 
+    std::fs::create_dir_all("db").expect("Failed to create db directory");
     let conn = schema_init::init_db("./db/rpub.db").expect("Failed to initialize database");
     if let Ok(config) = db::get_general_config(&conn) {
         util::client::init_client_from_config(&config);
