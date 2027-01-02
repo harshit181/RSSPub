@@ -1074,9 +1074,9 @@ dependencies = [
 
 [[package]]
 name = "feed-rs"
-version = "3.1.0"
+version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32aadd723ac195ef40c2f56c10765dd83e0fa36d90af7b3717ec06162f29e4bb"
+checksum = "67fe7eab52b147c361fbc7f60ee7c51a48b37d7c797351eaaaa48a93ef4dc39f"
 dependencies = [
  "jiff",
  "mediatype",
